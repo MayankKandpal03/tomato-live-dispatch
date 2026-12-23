@@ -1,0 +1,24 @@
+# ADDED: Keep private project notes and credentials out of Git.
+*.md
+!/README.md
+.env*
+*.env
+!/.env.example
+.aws/
+.superpowers/
+
+# ADDED: Keep generated environments, caches and build outputs local.
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+*.egg-info/

@@ -1,0 +1,55 @@
+# ADDED: uv.lock pins the resolved runtime and developer packages.
+[project]
+name = "tomato-live"
+version = "0.1.0"
+requires-python = "==3.13.*"
+dependencies = [
+    "alembic",
+    "asyncpg",
+    "fastapi==0.168.0",
+    "httpx",
+    "prometheus-client",
+    "pwdlib[argon2]",
+    "pydantic[email]>=2,<3",
+    "pydantic-settings>=2,<3",
+    "pyjwt",
+    "python-socketio>=5,<6",
+    "redis",
+    "sqlalchemy[asyncio]>=2,<3",
+    "structlog",
+    "uvicorn[standard]",
+]
+
+[dependency-groups]
+dev = [
+    "mypy",
+    "pre-commit",
+    "pytest",
+    "pytest-asyncio",
+    "ruff",
+]
+
+[tool.uv]
+package = false
+
+# ADDED: Checks use the root application directly.
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101"]
+
+[tool.mypy]
+python_version = "3.13"
+files = ["app"]
+plugins = ["pydantic.mypy"]
+strict = true
