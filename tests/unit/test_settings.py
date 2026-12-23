@@ -29,7 +29,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         "CORS_ORIGINS": '["https://example.test"]',
     }
     for name in Settings.model_fields:
-        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
     for name, value in values.items():
         monkeypatch.setenv(name, value)
     return values
@@ -59,7 +59,10 @@ def test_required_key(env: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> N
     ("name", "invalid"),
     [
         ("DATABASE_URL", "postgresql://localhost/tomato_test"),
+        ("DATABASE_URL", "postgresql+asyncpg://first:5432,second:5432/tomato_test"),
+        ("DATABASE_URL", "postgresql+asyncpg://localhost/tomato_test?port=wrong"),
         ("REDIS_URL", "http://localhost:6379"),
+        ("REDIS_URL", "redis://localhost:6379/0?db=wrong"),
         ("JWT_SECRET", "é" * 15),
         ("JWT_SECRET", " " * 32),
         ("WEBHOOK_SECRET", " "),
@@ -88,6 +91,53 @@ def test_rejects_invalid_settings(
     assert env["WEBHOOK_SECRET"] not in repr(err.value)
 
 
+# ADDED: A blank process credential must override a stale file credential.
+def test_empty_process_secret_overrides_dotenv(
+    env: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(f"JWT_SECRET={env['JWT_SECRET']}\n", encoding="utf-8")
+    monkeypatch.setenv("JWT_SECRET", "")
+
+    with pytest.raises(ValidationError) as err:
+        Settings(_env_file=dotenv)
+
+    assert "JWT_SECRET" in str(err.value)
+    assert env["JWT_SECRET"] not in err.value.json()
+
+
+def test_empty_optional_values_override_dotenv(
+    env: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(
+        "ADMIN_EMAIL=\nADMIN_PASSWORD=\nLLM_PROVIDER=\nLLM_MODEL=\nLLM_API_KEY=stale-file-key\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LLM_API_KEY", "")
+
+    settings = Settings(_env_file=dotenv)
+
+    assert settings.admin_email is settings.admin_password is None
+    assert settings.llm_provider is settings.llm_model is settings.llm_api_key is None
+
+
+def test_driver_urls_are_available_as_snake_case_fields(
+    env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database_url = (
+        "postgresql+asyncpg://user:password@/tomato_test?host=first:5432&host=second:5432"
+    )
+    redis_url = "rediss://localhost:6380?db=1"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("REDIS_URL", redis_url)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.database_url.get_secret_value() == database_url
+    assert settings.redis_url.get_secret_value() == redis_url
+
+
 def test_settings_defaults_and_utf8_secret(
     env: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -95,22 +145,22 @@ def test_settings_defaults_and_utf8_secret(
 
     settings = Settings(_env_file=None)
 
-    assert settings.JWT_SECRET.get_secret_value().encode() == ("é" * 16).encode()
-    assert settings.WEBHOOK_SECRET.get_secret_value() == env["WEBHOOK_SECRET"]
+    assert settings.jwt_secret.get_secret_value().encode() == ("é" * 16).encode()
+    assert settings.webhook_secret.get_secret_value() == env["WEBHOOK_SECRET"]
     assert env["WEBHOOK_SECRET"] not in repr(settings)
     assert env["DATABASE_URL"] not in settings.model_dump_json()
-    assert settings.CORS_ORIGINS == ["https://example.test"]
-    assert settings.WEBHOOK_DUPLICATE_STATUS == 409
-    assert not settings.EVAL_ENABLED
-    assert not settings.SURGE_ENABLED
-    assert not settings.BATCHING_ENABLED
-    assert settings.ADMIN_EMAIL is settings.ADMIN_PASSWORD is None
-    assert settings.LLM_PROVIDER is settings.LLM_MODEL is settings.LLM_API_KEY is None
-    assert (settings.DB_POOL_SIZE, settings.WORKER_CONCURRENCY) == (20, 10)
-    assert settings.STATEMENT_TIMEOUT_SECONDS == 5
-    assert settings.LOCK_TIMEOUT_SECONDS == 3
-    assert settings.IDLE_IN_TRANSACTION_SESSION_TIMEOUT_SECONDS == 10
-    assert settings.LOG_LEVEL == "INFO"
+    assert settings.cors_origins == ["https://example.test"]
+    assert settings.webhook_duplicate_status == 409
+    assert not settings.eval_enabled
+    assert not settings.surge_enabled
+    assert not settings.batching_enabled
+    assert settings.admin_email is settings.admin_password is None
+    assert settings.llm_provider is settings.llm_model is settings.llm_api_key is None
+    assert (settings.db_pool_size, settings.worker_concurrency) == (20, 10)
+    assert settings.statement_timeout_seconds == 5
+    assert settings.lock_timeout_seconds == 3
+    assert settings.idle_in_transaction_session_timeout_seconds == 10
+    assert settings.log_level == "INFO"
 
 
 def test_dotenv_status_and_environment_precedence(
@@ -119,11 +169,11 @@ def test_dotenv_status_and_environment_precedence(
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".env").write_text("WEBHOOK_DUPLICATE_STATUS=200\n", encoding="utf-8")
 
-    assert Settings().WEBHOOK_DUPLICATE_STATUS == 200
+    assert Settings().webhook_duplicate_status == 200
 
     monkeypatch.setenv("WEBHOOK_DUPLICATE_STATUS", "409")
 
-    assert Settings().WEBHOOK_DUPLICATE_STATUS == 409
+    assert Settings().webhook_duplicate_status == 409
 
 
 def test_clock_and_application_factory(
@@ -143,4 +193,4 @@ def test_clock_and_application_factory(
     assert app.state.settings is settings
     assert app.state.clock is clock
     assert app.state.clock.now() == datetime(2026, 12, 23, 0, 0, 1, tzinfo=UTC)
-    assert asgi.state.settings.WEBHOOK_SECRET.get_secret_value() == env["WEBHOOK_SECRET"]
+    assert asgi.state.settings.webhook_secret.get_secret_value() == env["WEBHOOK_SECRET"]

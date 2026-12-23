@@ -6,8 +6,6 @@ from pydantic import (
     EmailStr,
     Field,
     PositiveInt,
-    PostgresDsn,
-    RedisDsn,
     SecretStr,
     TypeAdapter,
     ValidationError,
@@ -16,61 +14,62 @@ from pydantic import (
 )
 from pydantic_core import InitErrorDetails, PydanticCustomError
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from redis.asyncio import ConnectionPool
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 type PositiveFinite = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 
-postgres_url = TypeAdapter(PostgresDsn)
-redis_url = TypeAdapter(RedisDsn)
 http_url = TypeAdapter(AnyHttpUrl)
 
 
 class Settings(BaseSettings):
-    # ADDED: Names match the deployment variables and validation locations.
+    # UPDATED: Keep deployment names in validation errors and snake_case in Python.
     model_config = SettingsConfigDict(
+        alias_generator=str.upper,
         env_file=".env",
         env_file_encoding="utf-8",
-        env_ignore_empty=True,
         case_sensitive=True,
         extra="ignore",
         hide_input_in_errors=True,
     )
 
-    DATABASE_URL: SecretStr
-    REDIS_URL: SecretStr
-    JWT_SECRET: SecretStr
-    JWT_TTL_MINUTES: PositiveInt = 60
-    WEBHOOK_SECRET: SecretStr
-    WEBHOOK_TOLERANCE_SECONDS: PositiveInt = 300
-    WEBHOOK_DUPLICATE_STATUS: Literal[200, 409] = 409
-    EVAL_ENABLED: bool = False
-    ADMIN_EMAIL: EmailStr | None = None
-    ADMIN_PASSWORD: SecretStr | None = None
+    database_url: SecretStr
+    redis_url: SecretStr
+    jwt_secret: SecretStr
+    jwt_ttl_minutes: PositiveInt = 60
+    webhook_secret: SecretStr
+    webhook_tolerance_seconds: PositiveInt = 300
+    webhook_duplicate_status: Literal[200, 409] = 409
+    eval_enabled: bool = False
+    admin_email: EmailStr | None = None
+    admin_password: SecretStr | None = None
 
-    OFFER_TIMEOUT_SECONDS: PositiveInt = 30
-    DISPATCH_RADIUS_KM: PositiveFinite = 5
-    RIDER_OFFLINE_SECONDS: PositiveInt = 60
-    REOFFER_COOLDOWN_SECONDS: PositiveInt = 60
-    SPEED_KMPH: PositiveFinite = 22
-    ROAD_FACTOR: PositiveFinite = 1.3
+    offer_timeout_seconds: PositiveInt = 30
+    dispatch_radius_km: PositiveFinite = 5
+    rider_offline_seconds: PositiveInt = 60
+    reoffer_cooldown_seconds: PositiveInt = 60
+    speed_kmph: PositiveFinite = 22
+    road_factor: PositiveFinite = 1.3
 
-    LLM_PROVIDER: str | None = None
-    LLM_API_KEY: SecretStr | None = None
-    LLM_MODEL: str | None = None
-    SUPPORT_LLM_TIMEOUT_SECONDS: PositiveFinite = 8
+    llm_provider: str | None = None
+    llm_api_key: SecretStr | None = None
+    llm_model: str | None = None
+    support_llm_timeout_seconds: PositiveFinite = 8
 
-    RATE_LIMIT_ENABLED: bool = True
-    SURGE_ENABLED: bool = False
-    BATCHING_ENABLED: bool = False
-    BATCH_MAX_EXTRA_M: PositiveInt = 200
-    RUN_WORKER_IN_API: bool = False
+    rate_limit_enabled: bool = True
+    surge_enabled: bool = False
+    batching_enabled: bool = False
+    batch_max_extra_m: PositiveInt = 200
+    run_worker_in_api: bool = False
 
-    DB_POOL_SIZE: PositiveInt = 20
-    WORKER_CONCURRENCY: PositiveInt = 10
-    STATEMENT_TIMEOUT_SECONDS: PositiveInt = 5
-    LOCK_TIMEOUT_SECONDS: PositiveInt = 3
-    IDLE_IN_TRANSACTION_SESSION_TIMEOUT_SECONDS: PositiveInt = 10
-    CORS_ORIGINS: Annotated[list[str], NoDecode] = Field(default_factory=list)
-    LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    db_pool_size: PositiveInt = 20
+    worker_concurrency: PositiveInt = 10
+    statement_timeout_seconds: PositiveInt = 5
+    lock_timeout_seconds: PositiveInt = 3
+    idle_in_transaction_session_timeout_seconds: PositiveInt = 10
+    cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 
     def __init__(self, **values: Any) -> None:
         try:
@@ -89,20 +88,33 @@ class Settings(BaseSettings):
             return
         raise ValidationError.from_exception_data("Settings", issues, hide_input=True)
 
-    @field_validator("DATABASE_URL")
+    @field_validator("database_url")
     @classmethod
     def validate_database_url(cls, value: SecretStr) -> SecretStr:
-        if postgres_url.validate_python(value.get_secret_value()).scheme != "postgresql+asyncpg":
-            raise ValueError("Use a postgresql+asyncpg URL")
+        # FIXED: Exercise the dialect's own URL parsing without creating an engine.
+        try:
+            url = make_url(value.get_secret_value())
+            if url.drivername != "postgresql+asyncpg" or "," in (url.host or ""):
+                raise ValueError
+            dialect = url.get_dialect()()
+            _, arguments = dialect.create_connect_args(url)
+            if not arguments.get("host"):
+                raise ValueError
+        except (ArgumentError, TypeError, ValueError):
+            raise ValueError("Supply a valid postgresql+asyncpg connection URL") from None
         return value
 
-    @field_validator("REDIS_URL")
+    @field_validator("redis_url")
     @classmethod
     def validate_redis_url(cls, value: SecretStr) -> SecretStr:
-        redis_url.validate_python(value.get_secret_value())
+        # FIXED: Pool construction parses URL options without opening a connection.
+        try:
+            ConnectionPool.from_url(value.get_secret_value())
+        except (TypeError, ValueError):
+            raise ValueError("Supply a valid Redis connection URL") from None
         return value
 
-    @field_validator("JWT_SECRET")
+    @field_validator("jwt_secret")
     @classmethod
     def validate_jwt_secret(cls, value: SecretStr) -> SecretStr:
         secret = value.get_secret_value()
@@ -110,28 +122,36 @@ class Settings(BaseSettings):
             raise ValueError("Supply a signing key of at least 32 UTF-8 bytes")
         return value
 
-    @field_validator("WEBHOOK_SECRET", "ADMIN_PASSWORD", "LLM_API_KEY")
+    # FIXED: Apply empty-value handling after source precedence and only to optional fields.
+    @field_validator(
+        "admin_email", "admin_password", "llm_provider", "llm_model", "llm_api_key", mode="before"
+    )
+    @classmethod
+    def parse_optional_value(cls, value: object) -> object:
+        return None if value == "" else value
+
+    @field_validator("webhook_secret", "admin_password", "llm_api_key")
     @classmethod
     def validate_nonblank_secret(cls, value: SecretStr | None) -> SecretStr | None:
         if value is not None and not value.get_secret_value().strip():
             raise ValueError("Supply a nonblank secret")
         return value
 
-    @field_validator("WEBHOOK_DUPLICATE_STATUS", mode="before")
+    @field_validator("webhook_duplicate_status", mode="before")
     @classmethod
     def parse_duplicate_status(cls, value: object) -> object:
         if isinstance(value, str) and value in {"200", "409"}:
             return int(value)
         return value
 
-    @field_validator("CORS_ORIGINS", mode="before")
+    @field_validator("cors_origins", mode="before")
     @classmethod
     def parse_origins(cls, value: object) -> object:
         if isinstance(value, str):
             return json.loads(value)
         return value
 
-    @field_validator("CORS_ORIGINS")
+    @field_validator("cors_origins")
     @classmethod
     def validate_origins(cls, origins: list[str]) -> list[str]:
         canonical_origins = []
@@ -152,6 +172,6 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_pool_capacity(self) -> Self:
-        if self.WORKER_CONCURRENCY >= self.DB_POOL_SIZE:
+        if self.worker_concurrency >= self.db_pool_size:
             raise ValueError("WORKER_CONCURRENCY must be less than DB_POOL_SIZE")
         return self
