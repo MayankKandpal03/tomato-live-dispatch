@@ -6,6 +6,8 @@ from pydantic import (
     EmailStr,
     Field,
     PositiveInt,
+    PostgresDsn,
+    RedisDsn,
     SecretStr,
     TypeAdapter,
     ValidationError,
@@ -21,6 +23,8 @@ from sqlalchemy.exc import ArgumentError
 type PositiveFinite = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 
 http_url = TypeAdapter(AnyHttpUrl)
+postgres_dsn = TypeAdapter(PostgresDsn)
+redis_dsn = TypeAdapter(RedisDsn)
 
 
 class Settings(BaseSettings):
@@ -92,10 +96,14 @@ class Settings(BaseSettings):
     @classmethod
     def validate_database_url(cls, value: SecretStr) -> SecretStr:
         # FIXED: Exercise the dialect's own URL parsing without creating an engine.
+        raw_url = value.get_secret_value()
         try:
-            url = make_url(value.get_secret_value())
+            url = make_url(raw_url)
             if url.drivername != "postgresql+asyncpg" or "," in (url.host or ""):
                 raise ValueError
+            # FIXED: SQLAlchemy also accepts URLs whose hosts are supplied in the query.
+            if url.host:
+                postgres_dsn.validate_python(raw_url)
             dialect = url.get_dialect()()
             _, arguments = dialect.create_connect_args(url)
             if not arguments.get("host"):
@@ -108,8 +116,10 @@ class Settings(BaseSettings):
     @classmethod
     def validate_redis_url(cls, value: SecretStr) -> SecretStr:
         # FIXED: Pool construction parses URL options without opening a connection.
+        raw_url = value.get_secret_value()
         try:
-            ConnectionPool.from_url(value.get_secret_value())
+            redis_dsn.validate_python(raw_url)
+            ConnectionPool.from_url(raw_url)
         except (TypeError, ValueError):
             raise ValueError("Supply a valid Redis connection URL") from None
         return value
