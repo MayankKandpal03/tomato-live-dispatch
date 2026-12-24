@@ -1,13 +1,14 @@
 # ADDED: Exercise the real HTTP boundary without exposing test routes in production.
 import json
 import logging
+import traceback
 from collections.abc import AsyncIterator, Callable
 from uuid import UUID
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from httpx import Response as HTTPResponse
 
 from app.core.errors import AppError
@@ -105,6 +106,18 @@ async def test_http_errors(api: AsyncClient) -> None:
     assert int(r.headers["retry-after"]) > 0
 
 
+# ADDED: The fallback must respect HTTP header casing.
+@pytest.mark.parametrize("status", [429, 503])
+async def test_custom_retry_after(app: FastAPI, api: AsyncClient, status: int) -> None:
+    @app.get("/retry")
+    async def retry() -> None:
+        raise HTTPException(status, headers={"retry-after": "30"})
+
+    r = await api.get("/retry")
+    assert r.status_code == status
+    assert r.headers.get_list("retry-after") == ["30"]
+
+
 async def test_spoofed_id_and_cors(api: AsyncClient) -> None:
     origin = "https://example.test"
     headers = {"Origin": origin, "X-Request-ID": "spoofed"}
@@ -200,3 +213,10 @@ async def test_stream_failure_after_headers(app: FastAPI, api: AsyncClient) -> N
     assert r.status_code == 200
     assert r.content == b"data: first\n\n"
     assert UUID(r.headers["x-request-id"]).version == 4
+
+    # ADDED: Check the exception and traceback seen by the server.
+    transport = ASGITransport(app=app, raise_app_exceptions=True)
+    async with AsyncClient(transport=transport, base_url=api.base_url) as client:
+        with pytest.raises(RuntimeError, match="^Response stream failed$") as exc:
+            await client.get("/stream")
+    assert "private" not in "".join(traceback.format_exception(exc.value))

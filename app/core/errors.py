@@ -52,14 +52,16 @@ def error_response(request_id: str, exc: Exception) -> JSONResponse:
     else:
         status, code, message = 500, "INTERNAL", "Internal server error"
 
-    if status in (429, 503):
-        headers.setdefault("Retry-After", "1")
     if status >= 500:
         logger.error(
             "request_failed", request_id=request_id, status=status, error=type(exc).__name__
         )
     error = {"code": code, "message": message, "details": details, "request_id": request_id}
-    return JSONResponse({"error": error}, status_code=status, headers=headers)
+    response = JSONResponse({"error": error}, status_code=status, headers=headers)
+    # FIXED: Response headers compare names case-insensitively.
+    if status in (429, 503):
+        response.headers.setdefault("Retry-After", "1")
+    return response
 
 
 async def handle_error(request: Request, exc: Exception) -> JSONResponse:

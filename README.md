@@ -30,6 +30,9 @@ Setup creates a private `.env` only if missing, starts the data services and mig
 
 Use [.env.example](.env.example) for the full settings list. The helper expects the local URL format it generates, with hexadecimal passwords. If you change a host port, update both corresponding URLs too. Keep credentials out of Git.
 
+<!-- UPDATED: Distinguish container settings from direct runs. -->
+Compose builds internal PostgreSQL and Redis URLs for the API and migration containers. It passes only the settings listed under `x-app.environment` in [docker-compose.yml](docker-compose.yml). Other application settings in `.env.example` apply when you run the app directly.
+
 | Setting | Local use |
 |---|---|
 | `POSTGRES_PASSWORD`, `POSTGRES_PORT`, `REDIS_PORT` | Generated password and loopback ports 55432 and 56379 |
