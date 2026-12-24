@@ -9,6 +9,7 @@ from app.core.config import Settings
 from app.core.db import Database
 from app.core.middleware import install_http
 from app.core.redis import redis_client
+from app.modules.admin import router as admin
 from app.modules.auth import router as auth
 from app.modules.eval import router as evaluation
 from app.modules.memberships import router as memberships
@@ -41,6 +42,7 @@ def create_app(settings: Settings, clock: Clock) -> FastAPI:
     app.include_router(probes.router)
     app.include_router(metrics.router)
     # ADDED: Hide the evaluation surface entirely outside the grader instance.
+    app.include_router(admin.router)
     app.include_router(auth.router)
     app.include_router(payments.router)
     app.include_router(memberships.router)

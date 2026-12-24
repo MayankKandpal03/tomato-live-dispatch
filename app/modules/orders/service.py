@@ -15,6 +15,7 @@ from app.core.errors import AppError
 from app.core.geo import distance_m
 from app.modules.auth import service as auth
 from app.modules.auth.schemas import Actor, Point
+from app.modules.dispatch.service import release_for_terminal
 from app.modules.memberships import service as memberships
 from app.modules.orders import repository
 from app.modules.orders.cancellation import policy
@@ -166,6 +167,8 @@ async def change(
 ) -> None:
     target = data.status
     authorize(order, target, actor)
+    if target in (Status.CANCELLED, Status.DELIVERED):
+        await release_for_terminal(db, order, now)
     if target == Status.CANCELLED:
         terms = policy(order, actor)
         order.cancelled_by = str(actor.id) if actor else "system"

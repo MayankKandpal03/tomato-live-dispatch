@@ -1,0 +1,97 @@
+# ADDED: Use independent PostgreSQL transactions and a test-specific queue.
+import asyncio
+from uuid import UUID, uuid4
+
+import pytest
+from conftest import bearer
+from sqlalchemy import func, update
+
+from app.modules.admin.repository import invariants
+from app.modules.dispatch import queue
+from app.modules.dispatch.matcher import dispatch
+from app.modules.dispatch.models import Offer
+
+
+def path(rider):
+    return f"/api/riders/{rider['id']}/offers"
+
+
+async def offers(client, rider):
+    response = await client.get(path(rider), headers=bearer(rider))
+    assert response.status_code == 200
+    return response.json()["offers"]
+
+
+@pytest.mark.race
+async def test_capacity_and_accept_replays(client, cohort, state, ping, ready_order):
+    rider, other, _ = cohort["riders"]
+    await ping(rider)
+    orders = await asyncio.gather(*(ready_order() for _ in range(5)))
+    await asyncio.gather(
+        *(
+            dispatch(state.db, state.redis, state.clock, state.settings, UUID(o["id"]), 0)
+            for o in orders
+            for _ in range(8)
+        )
+    )
+    pending = await offers(client, rider)
+    assert len(pending) == len({row["order_id"] for row in pending}) == 2
+    assert set(pending[0]) == {"order_id", "offer_id"}
+    target = "/" + pending[0]["offer_id"] + "/accept"
+    assert (await client.post(path(other) + target, headers=bearer(other))).status_code == 404
+    assert (await client.post(path(rider) + target, headers=bearer(other))).status_code == 403
+
+    async def accept():
+        return await client.post(path(rider) + target, headers=bearer(rider))
+
+    results = await asyncio.gather(*(accept() for _ in range(50)))
+    assert {r.status_code for r in results} == {200}
+    assert len(await offers(client, rider)) == 1
+    assert (await state.db.transaction(invariants))["violations"] == 0
+    for item, status, actor in (
+        (pending[0], "PICKED_UP", rider),
+        (pending[0], "DELIVERED", rider),
+        (pending[1], "CANCELLED", cohort["restaurants"][0]),
+    ):
+        result = await client.post(
+            f"/api/orders/{item['order_id']}/status", json={"status": status}, headers=bearer(actor)
+        )
+        assert result.status_code == 200, result.text
+    assert (await accept()).status_code == 200
+    assert (await offers(client, rider)) == []
+    assert (await state.db.transaction(invariants))["violations"] == 0
+    assert (await client.get("/api/admin/invariants", headers=bearer(rider))).status_code == 403
+
+
+async def test_queue_timeout_and_next_rider(client, cohort, state, ping, ready_order, monkeypatch):
+    monkeypatch.setattr(queue, "STREAM", "test:" + str(uuid4()))
+    near, far, _ = cohort["riders"]
+    await ping(near)
+    await ping(far, 28.62, 77.2)
+    order = await ready_order()
+    uid = UUID(order["id"])
+    assert await offers(client, near) == []
+    for _ in range(2):
+        await queue.consume(state.db, state.redis, state.clock, state.settings)
+    pending = await offers(client, near)
+    assert len(pending) == 1 and pending[0]["order_id"] == str(uid)
+    oid = UUID(pending[0]["offer_id"])
+    async with state.db.sessions.begin() as session:
+        await session.execute(update(Offer).where(Offer.id == oid).values(expires_at=func.now()))
+    assert await offers(client, near) == []
+    late, *_ = await asyncio.gather(
+        client.post(f"{path(near)}/{oid}/accept", headers=bearer(near)),
+        *(queue.expire(state.db, state.redis) for _ in range(3)),
+    )
+    assert late.status_code == 409 and late.json()["error"]["code"] == "OFFER_EXPIRED"
+    await dispatch(state.db, state.redis, state.clock, state.settings, uid, 1)
+    next_offer = (await offers(client, far))[0]
+    assert next_offer["order_id"] == str(uid)
+    response = await client.post(
+        f"{path(far)}/{next_offer['offer_id']}/decline", headers=bearer(far)
+    )
+    assert response.status_code == 200
+    await dispatch(state.db, state.redis, state.clock, state.settings, uid, 2)
+    assert await offers(client, near) == await offers(client, far) == []
+    assert (await state.db.transaction(invariants))["violations"] == 0
+    await state.redis.delete(queue.STREAM)

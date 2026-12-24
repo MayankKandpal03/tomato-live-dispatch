@@ -112,3 +112,13 @@ Creation returns a frozen 201 receipt for 48 hours. Read the current state at `G
 ## Rider presence
 
 Send the rider bearer to `POST /api/riders/{id}/location` every five seconds with `{"lat":28.61,"lng":77.2,"ts":1798000000}`. Device seconds are optional. Older samples refresh presence without overwriting newer coordinates. Dispatch excludes riders after 60 seconds of silence. A fresh ping brings them back.
+
+## Dispatch and race checks
+
+Run the API and worker together with Compose. READY commits before enqueue. Each consumer searches fresh locations within 5 km, then reserves capacity in PostgreSQL. Equal distances prefer lower load. An offer lasts 30 seconds. Expiry or decline releases the slot and puts the previous rider on a 60-second cooldown. Lost messages are recovered from due READY orders.
+
+- `GET /api/riders/{id}/offers` returns `{"offers":[{"offer_id":"…","order_id":"…"}]}`.
+- `POST /api/riders/{id}/offers/{offerId}/accept` or `/decline` takes no body. A retry of a successful accept returns 200. Late acceptance returns 409.
+- Admins can replace a pending offer at `POST /api/admin/orders/{id}/reassign` and audit counts at `GET /api/admin/invariants`.
+
+Local `pytest -q tests/integration/test_dispatch.py` exercised 40 dispatch attempts across five orders for a capacity-two rider, 50 parallel accepts of one offer, three expiry workers and a late accept. Two reservations, one assignment on replay, zero invariant violations.

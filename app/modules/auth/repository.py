@@ -49,8 +49,8 @@ async def create_admin(db: AsyncSession, email: str, encoded: str) -> User:
 
 
 async def get_user(db: AsyncSession, user_id: UUID, *, lock: bool = False) -> User | None:
-    # Serialize customer balance and membership decisions on the same row.
-    return await db.get(User, user_id, with_for_update=lock)
+    # FIXED: FOR NO KEY UPDATE serializes membership changes without upgrading FK locks.
+    return await db.get(User, user_id, with_for_update={"key_share": True} if lock else None)
 
 
 async def create_profiles(

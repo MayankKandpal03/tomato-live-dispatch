@@ -224,3 +224,21 @@ def place(client: AsyncClient, cohort: dict):
         return r.json()
 
     return create
+
+
+# ADDED: Reach READY through the same paid workflow the worker consumes.
+@pytest.fixture
+def ready_order(place, pay, client, cohort):
+    async def create(**fields):
+        order = await place(**fields)
+        assert (await pay(order)).status_code == 200
+        for status in ("ACCEPTED", "READY"):
+            response = await client.post(
+                f"/api/orders/{order['id']}/status",
+                headers=bearer(cohort["restaurants"][0]),
+                json={"status": status},
+            )
+            assert response.status_code == 200, response.text
+        return response.json()
+
+    return create

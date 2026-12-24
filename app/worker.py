@@ -8,6 +8,7 @@ from app.core.config import Settings
 from app.core.db import Database
 from app.core.logging import logger
 from app.core.redis import redis_client
+from app.modules.dispatch import queue
 from app.modules.orders.service import cleanup
 from app.modules.payments.service import settle_refunds
 from app.modules.riders.jobs import expire_riders
@@ -19,6 +20,7 @@ async def periodic(stop: asyncio.Event, delay: float, job: Callable[[], Awaitabl
             await job()
         except Exception as exc:
             logger.error("job_failed", error=type(exc).__name__)
+            await asyncio.sleep(1)
         try:
             await asyncio.wait_for(stop.wait(), delay)
         except TimeoutError:
@@ -31,6 +33,11 @@ async def run_worker(stop: asyncio.Event) -> None:
     clock = Clock()
     try:
         async with redis_client(settings) as redis, asyncio.TaskGroup() as jobs:
+            jobs.create_task(
+                periodic(stop, 0.01, lambda: queue.consume(db, redis, clock, settings))
+            )
+            jobs.create_task(periodic(stop, 1, lambda: queue.expire(db, redis)))
+            jobs.create_task(periodic(stop, 1, lambda: queue.reconcile(db, redis, clock)))
             jobs.create_task(periodic(stop, 60, lambda: cleanup(db, clock.now(), settings)))
             jobs.create_task(periodic(stop, 1, lambda: settle_refunds(db, clock.now())))
             jobs.create_task(

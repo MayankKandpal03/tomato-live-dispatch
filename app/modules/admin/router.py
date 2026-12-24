@@ -1,0 +1,29 @@
+# ADDED: Admins can replace a pending offer and audit the assignment ledger.
+from uuid import UUID
+
+from fastapi import APIRouter, Request
+from prometheus_client import Gauge
+
+from app.modules.admin import repository
+from app.modules.auth.deps import DB, Admin
+from app.modules.dispatch import queue, service
+from app.modules.dispatch.models import OfferStatus
+from app.modules.dispatch.schemas import Response
+
+router = APIRouter(prefix="/api/admin", tags=["Operations"])
+violations = Gauge("dispatch_violations", "Last count from the invariant audit")
+
+
+@router.get("/invariants")
+async def invariants(actor: Admin, db: DB) -> dict[str, int]:
+    result = await db.transaction(repository.invariants)
+    violations.set(result["violations"])
+    return result
+
+
+@router.post("/orders/{id}/reassign")
+async def reassign(id: UUID, request: Request, actor: Admin, db: DB) -> Response:
+    uid, attempt = await service.respond(db, id, OfferStatus.REPLACED, actor, order_id=id)
+    if attempt is not None:
+        await queue.enqueue(request.app.state.redis, uid, attempt)
+    return Response(order_id=uid)

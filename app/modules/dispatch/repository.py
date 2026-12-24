@@ -1,0 +1,112 @@
+# ADDED: All dispatch writers lock the order before the offer and rider.
+from datetime import datetime, timedelta
+from uuid import UUID
+
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.auth.models import Rider
+from app.modules.dispatch.models import Offer, OfferStatus
+from app.modules.dispatch.schemas import OfferView, Pending
+from app.modules.orders.models import Order, PaymentStatus, Status
+
+
+async def wall_time(db: AsyncSession) -> datetime:
+    now: datetime = (await db.execute(select(func.clock_timestamp()))).scalar_one()
+    return now
+
+
+async def pending(db: AsyncSession, uid: UUID) -> Offer | None:
+    return await db.scalar(
+        select(Offer)
+        .where(Offer.order_id == uid, Offer.status == OfferStatus.PENDING)
+        .with_for_update()
+    )
+
+
+async def listing(db: AsyncSession, rider: UUID) -> Pending:
+    rows = await db.scalars(
+        select(Offer)
+        .where(
+            Offer.rider_id == rider,
+            Offer.status == OfferStatus.PENDING,
+            Offer.expires_at > func.clock_timestamp(),
+        )
+        .order_by(Offer.expires_at)
+    )
+    return Pending(offers=[OfferView(offer_id=row.id, order_id=row.order_id) for row in rows])
+
+
+async def owner(db: AsyncSession, uid: UUID, rider: UUID) -> UUID | None:
+    return await db.scalar(select(Offer.order_id).where(Offer.id == uid, Offer.rider_id == rider))
+
+
+async def expired(db: AsyncSession) -> list[tuple[UUID, UUID]]:
+    rows = await db.execute(
+        select(Offer.order_id, Offer.id)
+        .where(Offer.status == OfferStatus.PENDING, Offer.expires_at <= func.now())
+        .order_by(Offer.expires_at)
+        .limit(200)
+    )
+    return [(order_id, offer_id) for order_id, offer_id in rows]
+
+
+async def claim(db: AsyncSession, now: datetime) -> list[tuple[UUID, int]]:
+    exists = (
+        select(Offer.id)
+        .where(Offer.order_id == Order.id, Offer.status == OfferStatus.PENDING)
+        .exists()
+    )
+    orders = await db.scalars(
+        select(Order)
+        .where(
+            Order.status == Status.READY,
+            Order.payment_status == PaymentStatus.PAID,
+            Order.rider_id.is_(None),
+            Order.next_dispatch_at <= now,
+            ~exists,
+        )
+        .order_by(Order.ready_at, Order.id)
+        .limit(200)
+        .with_for_update(skip_locked=True)
+    )
+    tasks = []
+    for order in orders:
+        order.next_dispatch_at = now + timedelta(seconds=5)
+        tasks.append((order.id, order.dispatch_attempts))
+    return tasks
+
+
+load = Rider.active_orders + Rider.reserved_slots
+
+
+async def eligible(
+    db: AsyncSession, uid: UUID, riders: list[UUID], cooldown: int
+) -> dict[UUID, int]:
+    recent = select(Offer.rider_id).where(
+        Offer.order_id == uid, Offer.responded_at > func.now() - timedelta(seconds=cooldown)
+    )
+    rows = await db.execute(
+        select(Rider.id, load).where(
+            Rider.id.in_(riders), Rider.is_active, load < Rider.capacity, Rider.id.not_in(recent)
+        )
+    )
+    return {rider_id: count for rider_id, count in rows}
+
+
+async def reserve(db: AsyncSession, rider: UUID) -> bool:
+    row = await db.scalar(
+        update(Rider)
+        .where(Rider.id == rider, Rider.is_active, load < Rider.capacity)
+        .values(reserved_slots=Rider.reserved_slots + 1)
+        .returning(Rider.id)
+    )
+    return row is not None
+
+
+async def locked_rider(db: AsyncSession, rider: UUID) -> Rider:
+    return (await db.execute(select(Rider).where(Rider.id == rider).with_for_update())).scalar_one()
+
+
+async def locked_offer(db: AsyncSession, uid: UUID) -> Offer:
+    return (await db.execute(select(Offer).where(Offer.id == uid).with_for_update())).scalar_one()

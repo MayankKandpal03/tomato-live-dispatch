@@ -5,9 +5,11 @@ from uuid import UUID
 from fastapi import APIRouter, Header, Query, Request, Response
 
 from app.modules.auth.deps import DB, CurrentUser, Customer
+from app.modules.dispatch.queue import enqueue
 from app.modules.memberships.service import require_key
 from app.modules.orders import service
 from app.modules.orders.cancellation import policy
+from app.modules.orders.models import Status
 from app.modules.orders.schemas import (
     CancellationPolicy,
     OrderInput,
@@ -76,4 +78,7 @@ async def transition(
     order_id: UUID, data: StatusInput, request: Request, actor: CurrentUser, db: DB
 ) -> OrderView:
     state = request.app.state
-    return await service.transition(db, order_id, actor, data, state.clock, state.settings)
+    result = await service.transition(db, order_id, actor, data, state.clock, state.settings)
+    if result.status == Status.READY:
+        await enqueue(state.redis, order_id, 0)
+    return result
