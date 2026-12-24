@@ -122,3 +122,12 @@ Run the API and worker together with Compose. READY commits before enqueue. Each
 - Admins can replace a pending offer at `POST /api/admin/orders/{id}/reassign` and audit counts at `GET /api/admin/invariants`.
 
 Local `pytest -q tests/integration/test_dispatch.py` exercised 40 dispatch attempts across five orders for a capacity-two rider, 50 parallel accepts of one offer, three expiry workers and a late accept. Two reservations, one assignment on replay, zero invariant violations.
+
+## Live tracking and map
+
+Open [the map](http://127.0.0.1:8000/demo/) with an order ID and the owning customer's JWT. Leaflet tiles need internet access. The demo keeps credentials in memory.
+
+- Send a bearer to `GET /api/orders/{id}/track` for SSE. Read `snapshot`, `status`, `location` and `end` events. Each carries current order information. ETA is in seconds. Reconnect for a fresh snapshot. A terminal order has no live coordinates.
+- Connect Socket.IO at `/socket.io` using `{auth:{token},transports:["websocket"]}`. Emit `order:subscribe` with `{order_id}` and check the `{ok}` acknowledgement. Listen for the same event names prefixed with `order:`. Emit `order:unsubscribe` with the same ID. Riders can send `rider:location` and listen for `offer:new` and `offer:expired`. The offers endpoint remains authoritative.
+
+The worker relays committed updates. Pings publish a rider ID from Redis. Viewers share batched assignment checks and refresh after a missed notification. Events carry the latest state and can coalesce under load.

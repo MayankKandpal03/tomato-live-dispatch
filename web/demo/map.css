@@ -1,0 +1,32 @@
+/* ADDED: Keep status legible when tiles are slow or unavailable. */
+* { box-sizing: border-box }
+body { margin: 0; background: #f9f8f4; color: #192724; font: 16px/1.45 system-ui,sans-serif }
+header, main { width: min(1280px,92vw); margin: auto; display: flex; align-items: center }
+header { padding: 25px 0; justify-content: space-between }
+header strong { font: italic 1000 34px/1 Arial,sans-serif; letter-spacing: -2px; color: #cf3224 }
+header span { color: #192724 }
+header a { color: inherit; text-decoration: none; font-weight: 600; font-size: 14px }
+main { align-items: stretch; min-height: min(78vh,780px); background: white; border: 1px solid #e1e3de; border-radius: 24px; overflow: hidden }
+section { padding: clamp(24px,4vw,64px); align-self: center; width: min(43%,480px) }
+small { color: #be3122; letter-spacing: 2px; font-weight: 750; font-size: 11px }
+h1 { font-size: clamp(31px,3vw,48px); line-height: 1.04; letter-spacing: -.055em; margin: 12px 0 32px }
+label { display: block; font-size: 14px; font-weight: 650; margin-bottom: 20px }
+input, button { width: 100%; padding: 14px; border: 1px solid #dce1de; border-radius: 11px; font: inherit }
+input { margin-top: 7px; font-weight: 400 }
+button { cursor: pointer; color: white; background: #ca3423; border: 0; font-weight: 650 }
+button:hover { background: #ac281a }
+button span { float: right }
+p { color: #53615f; font-size: 14px }
+#eta { font-size: 32px }
+#stage { font-weight: 700; color: #126a51 }
+.canvas { flex: 1; min-height: 450px; position: relative; background: #e7efe8 }
+#map { position: absolute; inset: 0; z-index: 0 }
+.legend { background: white; border-radius: 30px; padding: 11px 18px; position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: 13px; box-shadow: 0 3px 10px #1232 }
+i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #172723 }
+i+i { margin-left: 15px; background: #dc3323 }
+i:last-child { background: #138967 }
+@media (max-width: 740px) {
+  main { flex-direction: column; margin-bottom: 24px }
+  section { width: 100% }
+  .canvas { min-height: 48vh }
+}

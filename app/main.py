@@ -1,7 +1,10 @@
+import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from app.core import metrics, probes
 from app.core.clock import Clock
@@ -17,6 +20,8 @@ from app.modules.orders import router as orders
 from app.modules.payments import router as payments
 from app.modules.restaurants import router as restaurants
 from app.modules.riders import router as riders
+from app.modules.tracking import socketio_gateway, sse
+from app.modules.tracking.hub import Hub
 
 
 # ADDED: Always dispose the engine even if Redis setup or shutdown fails.
@@ -28,7 +33,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with redis_client(settings) as redis:
             app.state.db = db
             app.state.redis = redis
-            yield
+            app.state.hub = Hub(db, redis, app.state.notify)
+            listener = asyncio.create_task(app.state.hub.listen())
+            try:
+                yield
+            finally:
+                listener.cancel()
+                with suppress(asyncio.CancelledError):
+                    await listener
     finally:
         await db.engine.dispose()
 
@@ -49,6 +61,11 @@ def create_app(settings: Settings, clock: Clock) -> FastAPI:
     app.include_router(orders.router)
     app.include_router(restaurants.router)
     app.include_router(riders.router)
+    app.include_router(sse.router)
+    socketio_gateway.install(app)
+    app.mount(
+        "/demo", StaticFiles(directory=Path(__file__).resolve().parents[1] / "web/demo", html=True)
+    )
     if settings.eval_enabled:
         app.include_router(evaluation.router)
     return app

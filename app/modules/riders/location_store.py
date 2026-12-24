@@ -24,6 +24,7 @@ end
 redis.call('EXPIRE', KEYS[3], 86400)
 redis.call('GEOADD', KEYS[1], lng, lat, rider)
 redis.call('ZADD', KEYS[2], 'GT', now, rider)
+redis.call('PUBLISH', 'evt:tracking', rider)
 return changed
 """
 SWEEP = """

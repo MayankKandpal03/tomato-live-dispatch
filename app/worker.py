@@ -12,6 +12,7 @@ from app.modules.dispatch import queue
 from app.modules.orders.service import cleanup
 from app.modules.payments.service import settle_refunds
 from app.modules.riders.jobs import expire_riders
+from app.modules.tracking.hub import relay
 
 
 async def periodic(stop: asyncio.Event, delay: float, job: Callable[[], Awaitable[object]]) -> None:
@@ -38,6 +39,7 @@ async def run_worker(stop: asyncio.Event) -> None:
             )
             jobs.create_task(periodic(stop, 1, lambda: queue.expire(db, redis)))
             jobs.create_task(periodic(stop, 1, lambda: queue.reconcile(db, redis, clock)))
+            jobs.create_task(periodic(stop, 0.3, lambda: relay(db, redis, clock)))
             jobs.create_task(periodic(stop, 60, lambda: cleanup(db, clock.now(), settings)))
             jobs.create_task(periodic(stop, 1, lambda: settle_refunds(db, clock.now())))
             jobs.create_task(
