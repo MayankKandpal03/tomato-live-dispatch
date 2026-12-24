@@ -1,5 +1,43 @@
+# UPDATED: Share the API build with the one-shot migration.
+x-app: &app
+  image: ${COMPOSE_PROJECT_NAME}-api
+  pull_policy: never
+  environment:
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tomato}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-tomato}
+    REDIS_URL: redis://redis:6379/0
+    JWT_SECRET: ${JWT_SECRET:-}
+    WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
+    EVAL_ENABLED: ${EVAL_ENABLED:-false}
+    CORS_ORIGINS: ${CORS_ORIGINS:-[]}
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    DB_POOL_SIZE: ${DB_POOL_SIZE:-20}
+    WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-10}
+    STATEMENT_TIMEOUT_SECONDS: ${STATEMENT_TIMEOUT_SECONDS:-5}
+    LOCK_TIMEOUT_SECONDS: ${LOCK_TIMEOUT_SECONDS:-3}
+    IDLE_IN_TRANSACTION_SESSION_TIMEOUT_SECONDS: ${IDLE_IN_TRANSACTION_SESSION_TIMEOUT_SECONDS:-10}
+
 # ADDED: Keep local data services reachable only from this host and the Compose network.
 services:
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
   postgres:
     image: postgres:18-alpine
     environment:

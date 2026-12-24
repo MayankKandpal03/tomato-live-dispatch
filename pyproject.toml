@@ -37,6 +37,13 @@ package = false
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["."]
+# ADDED: Run integration and race checks by default.
+addopts = "-m 'not release and not live'"
+markers = [
+    "release: build and restart a disposable Compose project",
+    "live: call external providers",
+    "race: exercise concurrent operations",
+]
 
 [tool.ruff]
 target-version = "py313"

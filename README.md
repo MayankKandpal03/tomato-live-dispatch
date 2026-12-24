@@ -1,14 +1,64 @@
 # Tomato Live
 
+[![CI](https://github.com/MayankKandpal03/tomato-live-dispatch/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/MayankKandpal03/tomato-live-dispatch/actions/workflows/ci.yml)
+
 Tomato Live is a food delivery backend for a single city. The goal is to find a nearby rider when food is ready, prevent double assignment and show customers a live ETA.
 
-**Project status** · Design approved and implementation plans prepared. There is no running application, public API URL or measured load-test result yet. The interfaces below are planned.
+**Available locally** · FastAPI serves health, readiness, metrics and interactive API docs. Dispatch, tracking and the simulator are planned. No public deployment or load-test results yet.
+
+## Quick start
+
+From the repository root, use Bash, OpenSSL, uv, Python 3 and Docker with Compose 2.24.4 or newer. uv manages the project's Python 3.13 environment.
+
+```bash
+uv sync --locked
+bash scripts/setup_local.sh
+docker compose up -d --build --wait
+bash scripts/check_release.sh http://localhost:8000
+```
+
+Open [Swagger UI](http://localhost:8000/docs) or download [OpenAPI](http://localhost:8000/openapi.json). [Health](http://localhost:8000/health) checks the process. [Readiness](http://localhost:8000/ready) also checks Redis and the PostgreSQL migration revision. [Metrics](http://localhost:8000/metrics) exposes Prometheus process counters.
+
+```text
+localhost:8000 → Uvicorn / FastAPI → PostgreSQL 18
+                                  → Redis 7.4
+```
+
+Setup creates a private `.env` only if missing, starts the data services and migrates the isolated test database. Compose runs `alembic upgrade head` against the application database before starting the API from the same image. An exited migration container with code 0 is expected. `docker compose down` keeps the data volumes. Keep the matching `.env` for the next start.
+
+## Configuration
+
+Use [.env.example](.env.example) for the full settings list. The helper expects the local URL format it generates, with hexadecimal passwords. If you change a host port, update both corresponding URLs too. Keep credentials out of Git.
+
+| Setting | Local use |
+|---|---|
+| `POSTGRES_PASSWORD`, `POSTGRES_PORT`, `REDIS_PORT` | Generated password and loopback ports 55432 and 56379 |
+| `DATABASE_URL`, `REDIS_URL` | Host connections to the `tomato` database and role, and Redis DB 0. Containers connect directly to `postgres` and `redis`. |
+| `TEST_DATABASE_URL`, `TEST_REDIS_URL` | Separate `tomato_test` database and role, and Redis DB 15 |
+| `JWT_SECRET`, `WEBHOOK_SECRET` | Independent random values. Generate fresh secrets per deployment. |
+| `EVAL_ENABLED`, `CORS_ORIGINS` | Evaluation off, browser allow-list empty |
+
+## Verification
+
+After setup, run the same checks as CI.
+
+```bash
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy app
+uv run pytest -q
+uv run pytest -q -m release tests/integration/test_release.py
+```
+
+The default suite includes integration and race tests as they are added. It excludes `release` and external `live` checks. The release test builds a separate Compose project, verifies the non-root API process, restarts it and checks the migration head and readiness again.
+
+For a public release, keep the host awake and forward only HTTPS traffic to the loopback API. Disable proxy access logs (for nginx, set `access_log off;` in the server block). Uvicorn access logging is disabled in the image. Keep both data ports private. Run `bash scripts/check_release.sh "$PUBLIC_URL"` with the HTTPS origin. The check requires direct 200 responses with valid probe, schema and Swagger content.
 
 ## How dispatch will work
 
 The order API will commit the READY transition before waking a separate dispatch worker. Redis will rank nearby riders. PostgreSQL will reserve capacity and enforce one live offer per order. A rider has 30 seconds to accept. An expired offer releases its reservation and the worker tries another rider.
 
-## Customer tracking contract
+## Planned customer tracking contract
 
 Use a customer token for an order owned by that customer. Treat identifiers and coordinates in examples as illustrative.
 
@@ -32,4 +82,4 @@ Connect to `/socket.io` with the WebSocket transport and pass the bearer token v
 
 ## Verification targets
 
-The planned simulator will exercise 100 moving riders with both 200 orders and a 300-order, two-minute run. The release report must show actual offer latency, duplicate effects and rider-capacity checks. The invariant target is zero violations. Setup instructions, the public URL, interactive API docs and measured results will be published as the corresponding modules become available.
+The planned simulator will exercise 100 moving riders with both 200 orders and a 300-order, two-minute run. The release report must show actual offer latency, duplicate effects and rider-capacity checks. The invariant target is zero violations. The public URL and measured results will be published after verification.

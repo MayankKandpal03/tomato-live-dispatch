@@ -1,0 +1,7 @@
+# ADDED: Only release inputs belong in the build context.
+**
+!pyproject.toml
+!uv.lock
+!alembic.ini
+!app/**/*.py
+!migrations/**/*.py

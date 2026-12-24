@@ -1,0 +1,40 @@
+# ADDED: Exercise the same data services and image as the local quick start.
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [lint, types, test, build]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.13.6"
+          enable-cache: true
+      - run: uv sync --locked
+      - if: matrix.check == 'lint'
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+      - if: matrix.check == 'types'
+        run: uv run mypy app
+      - if: matrix.check == 'test' || matrix.check == 'build'
+        run: bash scripts/setup_local.sh
+      - if: matrix.check == 'test'
+        run: uv run pytest -q
+      - if: matrix.check == 'build'
+        run: |
+          docker compose config --quiet
+          docker compose up -d --build --wait
+          bash scripts/check_release.sh http://localhost:8000
+          uv run pytest -q -m release tests/integration/test_release.py
