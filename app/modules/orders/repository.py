@@ -120,3 +120,24 @@ async def clear_keys(db: AsyncSession, now: datetime) -> int:
         .returning(OrderKey.key)
     )
     return len(deleted.all())
+
+
+# ADDED: Lock and recheck before recording an offline incident.
+async def active_for(db: AsyncSession, riders: list[UUID]) -> list[Order]:
+    return list(
+        await db.scalars(
+            select(Order).where(
+                Order.rider_id.in_(riders), Order.status.in_([Status.READY, Status.PICKED_UP])
+            )
+        )
+    )
+
+
+async def flag_offline(db: AsyncSession, previous: Order, now: datetime) -> None:
+    order = await get(db, previous.id, lock=True)
+    if (
+        order
+        and order.rider_id == previous.rider_id
+        and order.status in (Status.READY, Status.PICKED_UP)
+    ):
+        await record(db, order, "RIDER_OFFLINE", now)

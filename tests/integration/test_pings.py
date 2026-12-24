@@ -1,0 +1,49 @@
+# ADDED: A delayed device and a fresh server timestamp are independent.
+from uuid import UUID
+
+from conftest import bearer
+from sqlalchemy import event
+
+from app.modules.auth.schemas import Point
+from app.modules.riders import location_store
+from app.modules.riders.jobs import expire_riders
+
+
+async def test_location_access_and_sql(client, state, cohort, ping):
+    first, second, _ = cohort["riders"]
+    path = f"/api/riders/{first['id']}/location"
+    for actor in (second, cohort["customers"][0]):
+        response = await client.post(path, json={"lat": 1, "lng": 2}, headers=bearer(actor))
+        assert response.status_code == 403
+    for lat, lng in ((0, 0), (85.1, 0), (0, 181)):
+        assert (await ping(first, lat, lng)).status_code == 422
+    statements = []
+    event.listen(
+        state.db.engine.sync_engine, "before_cursor_execute", lambda *args: statements.append(args)
+    )
+    assert (await ping(first, 0, 10)).json() == {"received": True, "online": True}
+    assert statements == []
+
+
+async def test_late_ping_silence_and_return(state, clock, cohort, ping):
+    first, second, _ = cohort["riders"]
+    uid = UUID(first["id"])
+    origin = Point(lat=28.61, lng=77.2)
+    start = clock.now()
+    await ping(first, ts=300)
+    clock.advance(59)
+    await ping(first, 1, 2, ts=299)
+    pos = await location_store.position(state.redis, uid, clock.now(), 60)
+    assert (pos.point, pos.observed_at, pos.seen_at) == (origin, start, clock.now())
+    clock.advance(59)
+    await ping(second, 28.62, 77.2)
+    hits = await location_store.nearby(state.redis, origin, 5000, 1, clock.now(), 60)
+    assert hits[0].rider_id == uid and hits[0].metres < 1
+    clock.advance(1)
+    hits = await location_store.nearby(state.redis, origin, 5000, 1, clock.now(), 60)
+    assert str(hits[0].rider_id) == second["id"]
+    await expire_riders(state.db, state.redis, clock, 60)
+    assert await state.redis.zscore(location_store.GEO, str(uid)) is None
+    assert (await location_store.position(state.redis, uid, clock.now(), 60)).seen_at is None
+    await ping(first, 2, 1, ts=300)
+    assert (await location_store.position(state.redis, uid, clock.now(), 60)).point == origin

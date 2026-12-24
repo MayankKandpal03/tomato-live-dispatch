@@ -132,7 +132,12 @@ async def client(service_settings: Settings, clock: AdjustableClock) -> AsyncIte
 
 
 @pytest.fixture
-async def cohort(client: AsyncClient) -> dict:
+def state(client: AsyncClient):
+    return client._transport.app.state
+
+
+@pytest.fixture
+async def cohort(client: AsyncClient, state) -> AsyncIterator[dict]:
     response = await client.post(
         "/api/eval/actors",
         json={
@@ -144,7 +149,26 @@ async def cohort(client: AsyncClient) -> dict:
         },
     )
     assert response.status_code == 200, response.text
-    return response.json()
+    actors = response.json()
+    yield actors
+    # ADDED: Only remove this test's own location entries.
+    for rider in actors["riders"]:
+        uid = rider["id"]
+        await state.redis.zrem("riders:geo", uid)
+        await state.redis.zrem("riders:last_seen", uid)
+        await state.redis.delete(f"rider:{uid}:loc")
+
+
+@pytest.fixture
+def ping(client):
+    async def send(rider, lat=28.61, lng=77.2, **kwargs):
+        return await client.post(
+            f"/api/riders/{rider['id']}/location",
+            headers=bearer(rider),
+            json={"lat": lat, "lng": lng, **kwargs},
+        )
+
+    return send
 
 
 def bearer(identity: dict) -> dict[str, str]:

@@ -1,34 +1,43 @@
-# ADDED: Worker jobs finish the current transaction before shutdown.
+# UPDATED: Jobs run independently and finish the current transaction on shutdown.
 import asyncio
 import signal
+from collections.abc import Awaitable, Callable
 
 from app.core.clock import Clock
 from app.core.config import Settings
 from app.core.db import Database
 from app.core.logging import logger
+from app.core.redis import redis_client
 from app.modules.orders.service import cleanup
 from app.modules.payments.service import settle_refunds
+from app.modules.riders.jobs import expire_riders
+
+
+async def periodic(stop: asyncio.Event, delay: float, job: Callable[[], Awaitable[object]]) -> None:
+    while not stop.is_set():
+        try:
+            await job()
+        except Exception as exc:
+            logger.error("job_failed", error=type(exc).__name__)
+        try:
+            await asyncio.wait_for(stop.wait(), delay)
+        except TimeoutError:
+            continue
 
 
 async def run_worker(stop: asyncio.Event) -> None:
     settings = Settings()
     db = Database(settings)
     clock = Clock()
-    next_cleanup = 0.0
-    loop = asyncio.get_running_loop()
     try:
-        while not stop.is_set():
-            try:
-                if loop.time() >= next_cleanup:
-                    await cleanup(db, clock.now(), settings)
-                    next_cleanup = loop.time() + 60
-                await settle_refunds(db, clock.now())
-            except Exception as exc:
-                logger.error("job_failed", error=type(exc).__name__)
-            try:
-                await asyncio.wait_for(stop.wait(), 1)
-            except TimeoutError:
-                continue
+        async with redis_client(settings) as redis, asyncio.TaskGroup() as jobs:
+            jobs.create_task(periodic(stop, 60, lambda: cleanup(db, clock.now(), settings)))
+            jobs.create_task(periodic(stop, 1, lambda: settle_refunds(db, clock.now())))
+            jobs.create_task(
+                periodic(
+                    stop, 5, lambda: expire_riders(db, redis, clock, settings.rider_offline_seconds)
+                )
+            )
     finally:
         await db.engine.dispose()
 

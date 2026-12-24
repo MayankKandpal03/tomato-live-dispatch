@@ -15,6 +15,7 @@ from app.modules.memberships import router as memberships
 from app.modules.orders import router as orders
 from app.modules.payments import router as payments
 from app.modules.restaurants import router as restaurants
+from app.modules.riders import router as riders
 
 
 # ADDED: Always dispose the engine even if Redis setup or shutdown fails.
@@ -45,6 +46,7 @@ def create_app(settings: Settings, clock: Clock) -> FastAPI:
     app.include_router(memberships.router)
     app.include_router(orders.router)
     app.include_router(restaurants.router)
+    app.include_router(riders.router)
     if settings.eval_enabled:
         app.include_router(evaluation.router)
     return app

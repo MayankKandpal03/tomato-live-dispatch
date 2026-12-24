@@ -108,3 +108,7 @@ Creation returns a frozen 201 receipt for 48 hours. Read the current state at `G
 ## Mock payment
 
 `POST /api/payments/webhook` accepts `{"id":"evt_1","type":"payment.succeeded","data":{"order_id":"<uuid>","amount":36000}}`. Send `X-Signature: t=<unix seconds>,v1=<hex>`. Compute HMAC-SHA256 using WEBHOOK_SECRET over the timestamp, a dot and the original request bytes. Use the order's total in paise. Replays return 409 by default. Once paid, the owning restaurant can post ACCEPTED and then READY. Late and additional charges are refunded by the mock worker.
+
+## Rider presence
+
+Send the rider bearer to `POST /api/riders/{id}/location` every five seconds with `{"lat":28.61,"lng":77.2,"ts":1798000000}`. Device seconds are optional. Older samples refresh presence without overwriting newer coordinates. Dispatch excludes riders after 60 seconds of silence. A fresh ping brings them back.
