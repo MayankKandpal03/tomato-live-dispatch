@@ -1,0 +1,71 @@
+from http import HTTPStatus
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException
+
+from app.core.logging import logger
+
+
+# ADDED: Services supply only public messages and details.
+class AppError(Exception):
+    def __init__(
+        self,
+        code: str,
+        http_status: int,
+        message: str,
+        details: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.http_status = http_status
+        self.message = message
+        self.details = details or {}
+
+
+HTTP_CODES = {
+    401: "UNAUTHENTICATED",
+    413: "PAYLOAD_TOO_LARGE",
+    422: "VALIDATION_ERROR",
+    429: "RATE_LIMITED",
+    500: "INTERNAL",
+}
+
+
+def error_response(request_id: str, exc: Exception) -> JSONResponse:
+    headers = {"X-Request-ID": request_id}
+    details: dict[str, object] = {}
+    if isinstance(exc, AppError):
+        status, code, message, details = exc.http_status, exc.code, exc.message, exc.details
+    elif isinstance(exc, RequestValidationError):
+        status, code, message = 422, "VALIDATION_ERROR", "Invalid request"
+    elif isinstance(exc, HTTPException):
+        status = exc.status_code
+        # FastAPI reports invalid JSON byte encoding as a parsing error.
+        if status == 400 and isinstance(exc.__cause__, UnicodeDecodeError):
+            status = 422
+        reason = HTTPStatus(status) if status in HTTPStatus else None
+        code = HTTP_CODES.get(status, reason.name if reason else "HTTP_ERROR")
+        message = reason.phrase if reason else "Request failed"
+        headers.update(exc.headers or {})
+    else:
+        status, code, message = 500, "INTERNAL", "Internal server error"
+
+    if status in (429, 503):
+        headers.setdefault("Retry-After", "1")
+    if status >= 500:
+        logger.error(
+            "request_failed", request_id=request_id, status=status, error=type(exc).__name__
+        )
+    error = {"code": code, "message": message, "details": details, "request_id": request_id}
+    return JSONResponse({"error": error}, status_code=status, headers=headers)
+
+
+async def handle_error(request: Request, exc: Exception) -> JSONResponse:
+    return error_response(request.state.request_id, exc)
+
+
+def register_error_handlers(app: FastAPI) -> None:
+    for error in (AppError, RequestValidationError, HTTPException, Exception):
+        app.add_exception_handler(error, handle_error)
