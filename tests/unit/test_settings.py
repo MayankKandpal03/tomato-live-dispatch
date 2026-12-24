@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from app.core.clock import Clock
 from app.core.config import Settings
+from app.core.redis import redis_client
 
 
 def test_required_key(env: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -30,6 +31,9 @@ def test_required_key(env: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> N
         ("DATABASE_URL", "postgresql+asyncpg://invalid host/tomato_test"),
         ("REDIS_URL", "http://localhost:6379"),
         ("REDIS_URL", "redis://localhost:6379/0?db=wrong"),
+        ("REDIS_URL", "redis://localhost/0?socket_timeout=inf"),
+        ("REDIS_URL", "redis://localhost/0?socket_connect_timeout=inf"),
+        ("REDIS_URL", "redis://localhost/0?socket_timeout=60"),
         ("REDIS_URL", "redis://invalid host:6379/0"),
         ("REDIS_URL", "unix://"),
         ("JWT_SECRET", "é" * 15),
@@ -105,6 +109,13 @@ def test_driver_urls_are_available_as_snake_case_fields(
 
     assert settings.database_url.get_secret_value() == database_url
     assert settings.redis_url.get_secret_value() == redis_url
+
+
+# ADDED: Inspect the client's actual pool options without connecting.
+async def test_redis_timeouts(settings: Settings) -> None:
+    async with redis_client(settings) as client:
+        options = client.connection_pool.connection_kwargs
+        assert options["socket_timeout"] == options["socket_connect_timeout"] == 2
 
 
 def test_settings_defaults_and_utf8_secret(

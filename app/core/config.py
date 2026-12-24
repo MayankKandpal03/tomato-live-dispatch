@@ -119,9 +119,12 @@ class Settings(BaseSettings):
         raw_url = value.get_secret_value()
         try:
             redis_dsn.validate_python(raw_url)
-            ConnectionPool.from_url(raw_url)
+            options = ConnectionPool.from_url(raw_url).connection_kwargs
         except (TypeError, ValueError):
             raise ValueError("Supply a valid Redis connection URL") from None
+        # FIXED: Redis URL options take precedence over the client's finite timeouts.
+        if "socket_timeout" in options or "socket_connect_timeout" in options:
+            raise ValueError("Remove socket timeout overrides from REDIS_URL")
         return value
 
     @field_validator("jwt_secret")

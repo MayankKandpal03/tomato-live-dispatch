@@ -204,6 +204,8 @@ async def test_transaction_errors(
 @pytest.mark.parametrize(
     ("deployment", "test"),
     [
+        ("postgresql+asyncpg://live@host", "postgresql+asyncpg://app_test@host/staging_test"),
+        ("postgresql+asyncpg://host/live", "postgresql+asyncpg://app_test@host/staging_test"),
         ("postgresql://live@host/live", "postgresql+asyncpg://app_test@host/live"),
         ("postgresql://live@host/live_test", "postgresql+asyncpg://app_test@other/live_test"),
         ("postgresql://live@host/live", "postgresql+asyncpg://live@host/app_test"),
@@ -214,6 +216,9 @@ async def test_transaction_errors(
     ],
 )
 def test_unsafe_database(monkeypatch: pytest.MonkeyPatch, deployment: str, test: str) -> None:
+    # ADDED: asyncpg can infer omitted identities from libpq environment variables.
+    monkeypatch.setenv("PGDATABASE", "staging_test")
+    monkeypatch.setenv("PGUSER", "app_test")
     monkeypatch.setenv("DATABASE_URL", deployment)
     monkeypatch.setenv("TEST_DATABASE_URL", test)
     monkeypatch.setenv("TEST_REDIS_URL", "redis://localhost/15")

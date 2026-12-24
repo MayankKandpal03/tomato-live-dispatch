@@ -77,23 +77,29 @@ async def api(app: FastAPI) -> AsyncIterator[AsyncClient]:
 # ADDED: Check deployment names before replacing the app environment with synthetic secrets.
 def service_urls() -> tuple[str, str]:
     values = {**dotenv_values(".env"), **os.environ}
+    deployment = values.get("DATABASE_URL")
     database = values.get("TEST_DATABASE_URL")
     redis = values.get("TEST_REDIS_URL")
-    if not database or not redis:
-        raise ValueError("Set TEST_DATABASE_URL and TEST_REDIS_URL for integration tests")
+    if not deployment or not database or not redis:
+        raise ValueError("Set DATABASE_URL, TEST_DATABASE_URL and TEST_REDIS_URL for tests")
 
+    # FIXED: Never guess identities that asyncpg could load from PGDATABASE or PGUSER.
+    deployed = make_url(deployment)
     test = make_url(database)
-    deployed = make_url(values.get("DATABASE_URL") or "postgresql://localhost")
-    role = deployed.query.get("user", deployed.username or values.get("POSTGRES_USER"))
-    name = deployed.query.get("database", deployed.database or values.get("POSTGRES_DB") or role)
+    for url in (deployed, test):
+        if (
+            not url.database
+            or not url.username
+            or {"database", "user", "dsn"}.intersection(url.query)
+        ):
+            raise ValueError("Specify separate database names and roles directly in both URLs")
     if (
         not (test.database or "").endswith("_test")
         or not (test.username or "").endswith("_test")
-        or test.database == name
-        or test.username == role
-        or {"database", "user", "dsn"}.intersection(test.query)
+        or test.database == deployed.database
+        or test.username == deployed.username
     ):
-        raise ValueError("Use a separate _test database and _test role without identity overrides")
+        raise ValueError("Use a separate _test database and _test role")
 
     namespace = ConnectionPool.from_url(redis).connection_kwargs.get("db", 0)
     deployed_redis = ConnectionPool.from_url(values.get("REDIS_URL") or "redis://localhost/0")
