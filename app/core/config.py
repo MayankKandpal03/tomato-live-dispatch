@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     reoffer_cooldown_seconds: PositiveInt = 60
     speed_kmph: PositiveFinite = 22
     road_factor: PositiveFinite = 1.3
+    dispatch_buffer_seconds: PositiveInt = 60
+    first_mile_seconds: PositiveInt = 180
+    pickup_wait_seconds: PositiveInt = 60
+    handover_seconds: PositiveInt = 60
 
     llm_provider: str | None = None
     llm_api_key: SecretStr | None = None

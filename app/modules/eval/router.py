@@ -10,4 +10,4 @@ router = APIRouter(prefix="/api/eval", tags=["Evaluation"])
 
 @router.post("/actors")
 async def actors(request: Request, data: ActorRequest, db: DB) -> ActorBatch:
-    return await service.seed(db, request.app.state.settings, data)
+    return await service.seed(db, request.app.state.settings, request.app.state.clock, data)

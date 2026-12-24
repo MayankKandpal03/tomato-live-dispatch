@@ -1,0 +1,215 @@
+# ADDED: Quote and creation resolve the same restaurant, destination and entitlement.
+import hashlib
+import json
+from datetime import datetime, timedelta
+from math import ceil
+from typing import Any
+from uuid import UUID, uuid4
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.clock import Clock
+from app.core.config import Settings
+from app.core.db import Database
+from app.core.errors import AppError
+from app.core.geo import distance_m
+from app.modules.auth import service as auth
+from app.modules.auth.schemas import Actor, Point
+from app.modules.memberships import service as memberships
+from app.modules.orders import repository
+from app.modules.orders.cancellation import policy
+from app.modules.orders.eta import eta
+from app.modules.orders.models import Order, PaymentStatus, Status
+from app.modules.orders.pricing import fee
+from app.modules.orders.schemas import (
+    MAX_MONEY,
+    OrderInput,
+    OrderPage,
+    OrderView,
+    Quote,
+    StatusInput,
+)
+from app.modules.orders.state_machine import authorize, visible
+from app.modules.restaurants.service import restaurant
+
+
+def digest(data: OrderInput) -> str:
+    raw = json.dumps(data.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+async def quote(
+    db: AsyncSession, actor: Actor, data: OrderInput, now: datetime
+) -> tuple[Quote, Point, Point, int]:
+    shop = await restaurant(db, data.restaurant_id)
+    if not shop.is_open:
+        raise AppError("RESTAURANT_CLOSED", 409, "Restaurant is closed")
+    drop = data.drop or await auth.home(db, actor.id)
+    if not drop:
+        raise AppError("VALIDATION_ERROR", 422, "Supply a delivery location")
+    pickup = Point(lat=shop.lat, lng=shop.lng)
+    metres = ceil(distance_m(pickup, drop))
+    term = await memberships.current(db, actor.id, now)
+    delivery = fee(metres, term.plan == "PLUS")
+    subtotal = sum(item.quantity * item.price for item in data.items)
+    if subtotal + delivery > MAX_MONEY:
+        raise AppError("VALIDATION_ERROR", 422, "Total is too large")
+    bill = Quote(
+        subtotal=subtotal,
+        total=subtotal + delivery,
+        distance_m=metres,
+        plan=term.plan,
+        delivery_fee=delivery,
+        waived_amount=fee(metres, False) - delivery,
+        pricing_version=memberships.PRICING_VERSION,
+    )
+    return bill, pickup, drop, shop.avg_prep_minutes
+
+
+def view(order: Order, now: datetime, settings: Settings, *, receipt: bool = False) -> OrderView:
+    result = OrderView.model_validate(
+        {
+            **vars(order),
+            "pickup": {"lat": order.pickup_lat, "lng": order.pickup_lng},
+            "drop": {"lat": order.drop_lat, "lng": order.drop_lng},
+        }
+    )
+    if not receipt:
+        result.eta_seconds = eta(result, now, settings)
+    return result
+
+
+async def create(
+    db: Database, actor: Actor, data: OrderInput, key: str, clock: Clock, settings: Settings
+) -> tuple[dict[str, Any], bool]:
+    request_hash = digest(data)
+
+    async def work(session: AsyncSession) -> tuple[dict[str, Any], bool]:
+        claim = await repository.claim(session, actor.id, key, request_hash, clock.now())
+        if claim.response is not None:
+            return claim.response, True
+        await auth.lock_customer(session, actor.id)
+        now = clock.now()
+        bill, pickup, drop, prep = await quote(session, actor, data, now)
+        if data.expected_total is not None and data.expected_total != bill.total:
+            raise AppError("PRICE_CHANGED", 409, "Request a new quote")
+        order = Order(
+            id=uuid4(),
+            customer_id=actor.id,
+            restaurant_id=data.restaurant_id,
+            status=Status.PLACED,
+            payment_status=PaymentStatus.PENDING,
+            pickup_lat=pickup.lat,
+            pickup_lng=pickup.lng,
+            drop_lat=drop.lat,
+            drop_lng=drop.lng,
+            note=data.note,
+            address=data.address,
+            prep_minutes=prep,
+            items=[item.model_dump() for item in data.items],
+            created_at=now,
+            updated_at=now,
+            **bill.model_dump(),
+        )
+        await repository.save(session, order)
+        await repository.record(session, order, "ORDER_PLACED", now, actor)
+        claim.order_id = order.id
+        claim.response = view(order, now, settings, receipt=True).model_dump(mode="json")
+        return claim.response, False
+
+    return await db.transaction(work)
+
+
+async def find(
+    db: AsyncSession, uid: UUID, actor: Actor | None = None, *, lock: bool = False
+) -> Order:
+    row = await repository.get(db, uid, lock=lock)
+    if row is None or (actor and not visible(row, actor)):
+        raise AppError("NOT_FOUND", 404, "Order not found")
+    return row
+
+
+async def listing(
+    db: AsyncSession,
+    actor: Actor,
+    cursor: str | None,
+    limit: int,
+    now: datetime,
+    settings: Settings,
+) -> OrderPage:
+    start = None
+    if cursor is not None:
+        try:
+            stamp, uid = cursor.split("|")
+            time = datetime.fromisoformat(stamp)
+            if not time.tzinfo:
+                raise ValueError
+            start = (time, UUID(uid))
+        except ValueError:
+            raise AppError("VALIDATION_ERROR", 422, "Invalid cursor") from None
+    rows = await repository.listing(db, actor, start, limit)
+    next_cursor = None
+    if len(rows) > limit:
+        last = rows[limit - 1]
+        next_cursor = f"{last.created_at.isoformat()}|{last.id}"
+    return OrderPage(items=[view(o, now, settings) for o in rows[:limit]], next_cursor=next_cursor)
+
+
+async def change(
+    db: AsyncSession,
+    order: Order,
+    actor: Actor | None,
+    data: StatusInput,
+    now: datetime,
+    settings: Settings,
+) -> None:
+    target = data.status
+    authorize(order, target, actor)
+    if target == Status.CANCELLED:
+        terms = policy(order, actor)
+        order.cancelled_by = str(actor.id) if actor else "system"
+        order.cancel_reason = data.reason or "unspecified"
+        order.cancellation_version = terms.policy_version
+        order.cancellation_fee = terms.fee
+        order.refundable_amount = terms.refundable_amount
+        if order.payment_status == PaymentStatus.PAID:
+            order.payment_status = PaymentStatus.REFUND_PENDING
+        order.next_dispatch_at = None
+    if target == Status.READY:
+        order.next_dispatch_at = now
+    setattr(order, target.value.lower() + "_at", now)
+    order.status = target
+    order.updated_at = now
+    order.version += 1
+    if target == Status.ACCEPTED:
+        order.promised_at = now + timedelta(seconds=view(order, now, settings).eta_seconds or 0)
+    await repository.record(db, order, target.value, now, actor, reason=order.cancel_reason)
+
+
+async def transition(
+    db: Database, uid: UUID, actor: Actor, data: StatusInput, clock: Clock, settings: Settings
+) -> OrderView:
+    async def work(session: AsyncSession) -> OrderView:
+        order = await find(session, uid, lock=True)
+        now = clock.now()
+        await change(session, order, actor, data, now, settings)
+        return view(order, now, settings)
+
+    return await db.transaction(work)
+
+
+async def cleanup(db: Database, now: datetime, settings: Settings) -> tuple[int, int]:
+    async def work(session: AsyncSession) -> tuple[int, int]:
+        expired = [] if settings.eval_enabled else await repository.overdue(session, now)
+        for order in expired:
+            await change(
+                session,
+                order,
+                None,
+                StatusInput(status=Status.CANCELLED, reason="unpaid_timeout"),
+                now,
+                settings,
+            )
+        return len(expired), await repository.clear_keys(session, now)
+
+    return await db.transaction(work)

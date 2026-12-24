@@ -1,0 +1,89 @@
+# ADDED: Alias normalization happens before idempotency hashing.
+from datetime import datetime
+from typing import Annotated
+from uuid import UUID
+
+from pydantic import AliasChoices, BaseModel, Field
+
+from app.core.middleware import RequestBody
+from app.modules.auth.schemas import Name, Point
+from app.modules.orders.models import PaymentStatus, Status
+
+MAX_MONEY = 2**63 - 1
+Amount = Annotated[int, Field(ge=0, le=MAX_MONEY, strict=True)]
+
+
+class Item(RequestBody):
+    name: Name
+    quantity: int = Field(
+        ge=1, le=99, strict=True, validation_alias=AliasChoices("quantity", "qty")
+    )
+    price: Amount = Field(validation_alias=AliasChoices("price", "unit_price"))
+
+
+class OrderInput(RequestBody):
+    restaurant_id: UUID
+    items: list[Item] = Field(min_length=1, max_length=50)
+    drop: Point | None = Field(
+        None, validation_alias=AliasChoices("drop", "drop_location", "delivery_location")
+    )
+    note: str | None = Field(None, max_length=500)
+    address: str | None = Field(None, max_length=500)
+    expected_total: Amount | None = None
+
+
+class Quote(BaseModel):
+    subtotal: int
+    distance_m: int
+    plan: str
+    pricing_version: int
+    waived_amount: int
+    delivery_fee: int
+    total: int
+
+
+class OrderView(Quote):
+    id: UUID
+    status: Status
+    payment_status: PaymentStatus
+    customer_id: UUID
+    restaurant_id: UUID
+    rider_id: UUID | None = None
+    items: list[Item]
+    pickup: Point
+    drop: Point
+    currency: str
+    note: str | None = None
+    address: str | None = None
+    prep_minutes: int
+    version: int
+    eta_seconds: int | None = None
+    promised_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+    paid_at: datetime | None = None
+    accepted_at: datetime | None = None
+    ready_at: datetime | None = None
+    assigned_at: datetime | None = None
+    picked_up_at: datetime | None = None
+    delivered_at: datetime | None = None
+    cancelled_at: datetime | None = None
+    cancel_reason: str | None = None
+
+
+class OrderPage(BaseModel):
+    items: list[OrderView]
+    next_cursor: str | None
+
+
+class StatusInput(RequestBody):
+    status: Status
+    reason: str | None = Field(None, max_length=500)
+
+
+class CancellationPolicy(BaseModel):
+    allowed: bool
+    reason: str | None
+    fee: int = 0
+    refundable_amount: int
+    policy_version: int = 1

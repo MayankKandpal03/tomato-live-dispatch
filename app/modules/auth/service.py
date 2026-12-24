@@ -9,7 +9,7 @@ from app.core.db import Database
 from app.core.errors import AppError
 from app.modules.auth import repository
 from app.modules.auth.models import Role, User
-from app.modules.auth.schemas import Actor, Login, PublicUser, Register, Registered, Token
+from app.modules.auth.schemas import Actor, Login, Point, PublicUser, Register, Registered, Token
 
 
 async def register(db: Database, data: Register) -> Registered:
@@ -68,3 +68,11 @@ async def create_eval_profiles(
         role: await repository.create_profiles(db, role, count, *near, capacity)
         for role, count in zip(roles, counts, strict=True)
     }
+
+
+# ADDED: Resolve saved coordinates only when the caller omitted the drop.
+async def home(db: AsyncSession, uid: UUID) -> Point | None:
+    user = await repository.get_user(db, uid)
+    if user and user.home_lat is not None and user.home_lng is not None:
+        return Point(lat=user.home_lat, lng=user.home_lng)
+    return None

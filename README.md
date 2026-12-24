@@ -92,3 +92,15 @@ The planned simulator will exercise 100 moving riders with both 200 orders and a
 Register at `POST /api/auth/register` with email, password (8–256 characters), name and role. A customer can supply home_lat and home_lng, a rider can supply capacity (1–5), and a restaurant needs lat and lng. Login at `POST /api/auth/login` with email and password. Send the returned access_token as a Bearer token to `GET /api/auth/me`. To seed an administrator privately, set ADMIN_EMAIL and ADMIN_PASSWORD and run `uv run python -m scripts.seed_admin`.
 
 Only enable `EVAL_ENABLED=true` in a disposable evaluation environment. `POST /api/eval/actors` accepts `{"riders":2,"restaurants":1,"customers":1,"near":{"lat":28.61,"lng":77.2},"rider_capacity":2}`. Each response array contains id and token, plus capacity for riders. Evaluation tokens last 24 hours. Riders must ping before dispatch.
+
+## Order checkout
+
+All money is integer paise. Browse `GET /api/restaurants` and send a customer token to `POST /api/orders/quote`, then `POST /api/orders` with the same JSON and an `Idempotency-Key` header.
+
+```json
+{"restaurant_id":"<uuid>","items":[{"name":"Roll","quantity":2,"price":18000}],"drop":{"lat":28.61,"lng":77.2}}
+```
+
+Standard delivery costs ₹30 for the first 5 km. A 30-day Plus demo waives that amount. Each additional started kilometre costs ₹10. Use `POST /api/memberships/activate` with an idempotency key to activate Plus. Evaluation customers receive this term automatically.
+
+Creation returns a frozen 201 receipt for 48 hours. Read the current state at `GET /api/orders/{id}`. Check `GET /api/orders/{id}/cancellation-policy` before posting `{"status":"CANCELLED"}` to `/api/orders/{id}/status`. Customers can cancel PLACED. The owning restaurant or admin can cancel until pickup. A separate worker expires unpaid orders after 15 minutes outside evaluation.
