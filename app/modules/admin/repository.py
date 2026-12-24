@@ -1,6 +1,11 @@
 # ADDED: One PostgreSQL snapshot compares the counters and their source rows.
-from sqlalchemy import text
+from uuid import UUID
+
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.dispatch.models import Offer
+from app.modules.orders.models import Order
 
 
 async def invariants(db: AsyncSession) -> dict[str, int]:
@@ -26,3 +31,31 @@ async def invariants(db: AsyncSession) -> dict[str, int]:
     """)
     counts = dict((await db.execute(query)).mappings().one())
     return {**counts, "violations": sum(counts.values())}
+
+
+# ADDED: Server-side timing keeps polling and client clock skew out of dispatch latency.
+async def timings(db: AsyncSession, ids: list[UUID]) -> list[dict[str, object]]:
+    rows = await db.execute(
+        select(
+            Order.id,
+            Order.ready_at,
+            Offer.created_at,
+            Offer.responded_at,
+            Offer.status,
+            Offer.rider_id,
+        )
+        .join(Offer, Offer.order_id == Order.id)
+        .where(Order.id.in_(ids))
+        .order_by(Offer.created_at)
+    )
+    return [
+        dict(
+            order_id=uid,
+            ready_at=ready,
+            offered_at=created,
+            responded_at=responded,
+            status=status,
+            rider_id=rider,
+        )
+        for uid, ready, created, responded, status, rider in rows
+    ]

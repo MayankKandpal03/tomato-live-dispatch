@@ -1,7 +1,8 @@
 # ADDED: Admins can replace a pending offer and audit the assignment ledger.
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from prometheus_client import Gauge
 
 from app.modules.admin import repository
@@ -15,10 +16,17 @@ violations = Gauge("dispatch_violations", "Last count from the invariant audit")
 
 
 @router.get("/invariants")
-async def invariants(actor: Admin, db: DB) -> dict[str, int]:
+async def invariants(
+    actor: Admin, db: DB, order_id: Annotated[list[UUID] | None, Query(max_length=25)] = None
+) -> dict[str, object]:
     result = await db.transaction(repository.invariants)
     violations.set(result["violations"])
-    return result
+    if order_id:
+        return {
+            **result,
+            "attempts": await db.transaction(lambda s: repository.timings(s, order_id)),
+        }
+    return dict(result)
 
 
 @router.post("/orders/{id}/reassign")

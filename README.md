@@ -137,3 +137,16 @@ The worker relays committed updates. Pings publish a rider ID from Redis. Viewer
 `POST /api/support/ask` takes `{"question":"Why is my order late?","order_id":"…"}`. Customers may omit the ID to select their latest active order. Admins must supply it. The worker classifies delays after a five-minute grace period. Admins see counts and examples at `GET /api/admin/delays`.
 
 Without credentials the endpoint runs local order, ETA and delay tools and returns `fallback: true`. For optional [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/gpt-oss-20b/), set `LLM_PROVIDER=cloudflare`, `CLOUDFLARE_ACCOUNT_ID` and `LLM_API_KEY` privately. The adapter sends a generic intent and locale, validates tool calls and caches selections. Order data is always refreshed. A shared daily guard limits requests. Provider errors use the local path. Live inference needs a separate check with credentials.
+
+## Local simulator
+
+Use a disposable local instance with `EVAL_ENABLED=true`. Supply the same private `WEBHOOK_SECRET` and an `ADMIN_TOKEN`, or set `ADMIN_EMAIL` and `ADMIN_PASSWORD` and run `uv run python -m scripts.seed_admin`. The driver never prints tokens. Use different `--lat` values for back-to-back runs so previously online riders cannot receive new test offers.
+
+```bash
+uv run python scripts/simulate.py --orders 200 --riders 100 --duration 120
+uv run python scripts/simulate.py --orders 300 --riders 100 --duration 120 --seed 7 --lat 28.77
+```
+
+For a quick check, add `--fast` to accept promptly. Normal mode also ignores some offers, tries late acceptance and checks for webhook forgery and replay. Arrival duration excludes the final drain. The report uses server timestamps from the admin audit.
+
+Local Compose run with 300 orders arriving over 120 seconds, 100 riders and a final drain. All 300 delivered, zero invariant violations, 47 offers expired and 15 late accepts were rejected. First-offer p50 was 35 ms and p95 was 109 ms. Acceptance p95 was 19.399 s. All 20 SSE streams ended normally after 122 events in total. The run also collapsed 15 duplicate creates, rejected six forged payments and checked 15 webhook replays. A separate three-order fast run checked three decreasing-distance ETA samples.
