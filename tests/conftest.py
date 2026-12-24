@@ -1,11 +1,15 @@
 # ADDED: All app imports run after the isolated test environment is ready.
+import os
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from dotenv import dotenv_values
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from redis.asyncio import ConnectionPool
+from sqlalchemy.engine import make_url
 
 from app.core.clock import Clock
 from app.core.config import Settings
@@ -23,6 +27,10 @@ class AdjustableClock(Clock):
 
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    return set_test_env(monkeypatch)
+
+
+def set_test_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     values = {
         "DATABASE_URL": "postgresql+asyncpg://test:database-test-password@localhost/tomato_test",
         "REDIS_URL": "redis://:redis-test-password@localhost:6379/0",
@@ -64,3 +72,40 @@ async def api(app: FastAPI) -> AsyncIterator[AsyncClient]:
     transport = ASGITransport(app=app, raise_app_exceptions=False)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
+
+
+# ADDED: Check deployment names before replacing the app environment with synthetic secrets.
+def service_urls() -> tuple[str, str]:
+    values = {**dotenv_values(".env"), **os.environ}
+    database = values.get("TEST_DATABASE_URL")
+    redis = values.get("TEST_REDIS_URL")
+    if not database or not redis:
+        raise ValueError("Set TEST_DATABASE_URL and TEST_REDIS_URL for integration tests")
+
+    test = make_url(database)
+    deployed = make_url(values.get("DATABASE_URL") or "postgresql://localhost")
+    role = deployed.query.get("user", deployed.username or values.get("POSTGRES_USER"))
+    name = deployed.query.get("database", deployed.database or values.get("POSTGRES_DB") or role)
+    if (
+        not (test.database or "").endswith("_test")
+        or not (test.username or "").endswith("_test")
+        or test.database == name
+        or test.username == role
+        or {"database", "user", "dsn"}.intersection(test.query)
+    ):
+        raise ValueError("Use a separate _test database and _test role without identity overrides")
+
+    namespace = ConnectionPool.from_url(redis).connection_kwargs.get("db", 0)
+    deployed_redis = ConnectionPool.from_url(values.get("REDIS_URL") or "redis://localhost/0")
+    if namespace <= 0 or namespace == deployed_redis.connection_kwargs.get("db", 0):
+        raise ValueError("Use a separate nonzero Redis database")
+    return database, redis
+
+
+@pytest.fixture
+def service_settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
+    database, redis = service_urls()
+    set_test_env(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", database)
+    monkeypatch.setenv("REDIS_URL", redis)
+    return Settings(_env_file=None)

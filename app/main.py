@@ -1,17 +1,38 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
+from app.core import metrics, probes
 from app.core.clock import Clock
 from app.core.config import Settings
+from app.core.db import Database
 from app.core.middleware import install_http
+from app.core.redis import redis_client
 
 
-# ADDED: Keep mutable application state scoped to each app instance.
+# ADDED: Always dispose the engine even if Redis setup or shutdown fails.
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings = app.state.settings
+    db = Database(settings)
+    try:
+        async with redis_client(settings) as redis:
+            app.state.db = db
+            app.state.redis = redis
+            yield
+    finally:
+        await db.engine.dispose()
+
+
+# UPDATED: Keep mutable application state scoped to each app instance.
 def create_app(settings: Settings, clock: Clock) -> FastAPI:
-    app = FastAPI(title="Tomato Live")
+    app = FastAPI(title="Tomato Live", lifespan=lifespan)
     app.state.settings = settings
     app.state.clock = clock
-    # UPDATED: Apply the same HTTP contract to every app instance.
     install_http(app, settings)
+    app.include_router(probes.router)
+    app.include_router(metrics.router)
     return app
 
 

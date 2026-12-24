@@ -1,0 +1,30 @@
+# ADDED: Run the same migration against the CLI engine or a supplied test connection.
+import asyncio
+
+from alembic import context
+from sqlalchemy import Connection
+
+from app.core.config import Settings
+from app.core.db import Base, Database
+
+
+def migrate(connection: Connection) -> None:
+    context.configure(connection=connection, target_metadata=Base.metadata)
+    with context.begin_transaction():
+        context.run_migrations()
+
+
+async def run() -> None:
+    db = Database(Settings())
+    try:
+        async with db.engine.connect() as connection:
+            await connection.run_sync(migrate)
+    finally:
+        await db.engine.dispose()
+
+
+connection = context.config.attributes.get("connection")
+if connection is None:
+    asyncio.run(run())
+else:
+    migrate(connection)
