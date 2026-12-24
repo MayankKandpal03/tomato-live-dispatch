@@ -69,6 +69,9 @@ class HTTPMiddleware(CORSMiddleware):
             nonlocal started
             if message["type"] == "http.response.start":
                 started = True
+                remaining = getattr(request.state, "remaining", None)
+                if remaining is not None:
+                    MutableHeaders(scope=message)["X-RateLimit-Remaining"] = str(remaining)
                 MutableHeaders(scope=message)["X-Request-ID"] = request_id
                 route = getattr(scope.get("route"), "path", "unmatched")
                 logger.info("http_request", route=route, status=message["status"])
@@ -105,5 +108,5 @@ def install_http(app: FastAPI, settings: Settings) -> None:
         allow_origins=settings.cors_origins,
         allow_methods=["GET", "POST"],
         allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID"],
-        expose_headers=["Retry-After", "X-Request-ID"],
+        expose_headers=["Retry-After", "X-Request-ID", "X-RateLimit-Remaining"],
     )

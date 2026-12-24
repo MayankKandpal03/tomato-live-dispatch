@@ -15,6 +15,7 @@ from app.core.errors import AppError
 from app.core.geo import distance_m
 from app.modules.auth import service as auth
 from app.modules.auth.schemas import Actor, Point
+from app.modules.dispatch.repository import lock_pair
 from app.modules.dispatch.service import release_for_terminal
 from app.modules.memberships import service as memberships
 from app.modules.orders import repository
@@ -72,6 +73,16 @@ def view(order: Order, now: datetime, settings: Settings, *, receipt: bool = Fal
     result = OrderView.model_validate(
         {
             **vars(order),
+            "batched": bool(
+                order.batched_with and order.status in (Status.READY, Status.PICKED_UP)
+            ),
+            "stops_before_you": int(
+                bool(
+                    order.batched_with
+                    and order.batch_last
+                    and order.status in (Status.READY, Status.PICKED_UP)
+                )
+            ),
             "pickup": {"lat": order.pickup_lat, "lng": order.pickup_lng},
             "drop": {"lat": order.drop_lat, "lng": order.drop_lng},
         }
@@ -195,9 +206,23 @@ async def transition(
     db: Database, uid: UUID, actor: Actor, data: StatusInput, clock: Clock, settings: Settings
 ) -> OrderView:
     async def work(session: AsyncSession) -> OrderView:
-        order = await find(session, uid, lock=True)
+        previous = await find(session, uid)
+        partner = None
+        if previous.batched_with:
+            order, partner = await lock_pair(session, uid, previous.batched_with)
+        else:
+            order = await find(session, uid, lock=True)
+            if order.batched_with:
+                order, partner = await lock_pair(session, uid, order.batched_with)
         now = clock.now()
         await change(session, order, actor, data, now, settings)
+        if partner and partner.batched_with == order.id:
+            if order.status in (Status.CANCELLED, Status.DELIVERED):
+                partner.batched_with = None
+                partner.batch_last = False
+            partner.version += 1
+            partner.updated_at = now
+            await repository.record(session, partner, "ROUTE_UPDATED", now)
         return view(order, now, settings)
 
     return await db.transaction(work)

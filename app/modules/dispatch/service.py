@@ -4,12 +4,14 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings
 from app.core.db import Database
 from app.core.errors import AppError
 from app.modules.auth.models import Rider
-from app.modules.auth.schemas import Actor
+from app.modules.auth.schemas import Actor, Point
 from app.modules.dispatch import repository
 from app.modules.dispatch.models import Offer, OfferStatus
+from app.modules.dispatch.routing import route
 from app.modules.orders import repository as orders
 from app.modules.orders.models import Order, PaymentStatus, Status
 
@@ -49,6 +51,8 @@ async def respond(
     action: OfferStatus,
     actor: Actor | None = None,
     order_id: UUID | None = None,
+    settings: Settings | None = None,
+    location: Point | None = None,
 ) -> tuple[UUID, int | None]:
     async def work(session: AsyncSession) -> tuple[UUID, int | None, OfferStatus]:
         target = order_id
@@ -56,7 +60,17 @@ async def respond(
             target = await repository.owner(session, uid, actor.id)
         if target is None:
             raise AppError("NOT_FOUND", 404, "Offer not found")
-        order = await orders.get(session, target, lock=True)
+        proposed = (
+            await repository.proposed(session, uid, actor.id)
+            if actor and settings and settings.batching_enabled
+            else None
+        )
+        order: Order | None
+        partner = None
+        if proposed:
+            order, partner = await repository.lock_pair(session, target, proposed)
+        else:
+            order = await orders.get(session, target, lock=True)
         if order is None:
             raise AppError("NOT_FOUND", 404, "Order not found")
         if action == OfferStatus.REPLACED:
@@ -86,6 +100,23 @@ async def respond(
         if result != OfferStatus.ACCEPTED:
             await release(session, order, offer, rider, result, now)
             return target, order.dispatch_attempts, result
+        if partner and settings:
+            last = (
+                route(partner, order, location, settings)
+                if location and partner.rider_id == rider.id
+                else None
+            )
+            if last is None:
+                await release(session, order, offer, rider, OfferStatus.REPLACED, now)
+                return target, order.dispatch_attempts, OfferStatus.REPLACED
+            else:
+                partner.batched_with = order.id
+                order.batched_with = partner.id
+                partner.batch_last = last
+                order.batch_last = not last
+                partner.version += 1
+                partner.updated_at = now
+                await orders.record(session, partner, "BATCHED", now)
         rider.reserved_slots -= 1
         rider.active_orders += 1
         offer.status = result
@@ -103,4 +134,6 @@ async def respond(
     # Commit the expired reservation before returning the conflict.
     if result == OfferStatus.EXPIRED and action != OfferStatus.EXPIRED:
         raise AppError("OFFER_EXPIRED", 409, "Offer expired")
+    if result == OfferStatus.REPLACED and action == OfferStatus.ACCEPTED:
+        raise AppError("ORDER_UNAVAILABLE", 409, "Route changed. A new offer will be sent.")
     return target, attempt

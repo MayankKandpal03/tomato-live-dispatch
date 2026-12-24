@@ -90,6 +90,7 @@ class Order(Base):
     cancellation_fee: Mapped[Money | None]
     refundable_amount: Mapped[Money | None]
     batched_with: Mapped[UUID | None]
+    batch_last: Mapped[bool] = mapped_column(server_default="false")
 
 
 class OrderEvent(Base):

@@ -7,7 +7,7 @@ from prometheus_client import Gauge
 
 from app.modules.admin import repository
 from app.modules.auth.deps import DB, Admin
-from app.modules.dispatch import queue, service
+from app.modules.dispatch import queue, routing, service
 from app.modules.dispatch.models import OfferStatus
 from app.modules.dispatch.schemas import Response
 
@@ -35,3 +35,12 @@ async def reassign(id: UUID, request: Request, actor: Admin, db: DB) -> Response
     if attempt is not None:
         await queue.enqueue(request.app.state.redis, uid, attempt)
     return Response(order_id=uid)
+
+
+@router.get("/surge")
+async def surge(actor: Admin, request: Request) -> dict[str, object]:
+    state = request.app.state
+    return {
+        "enabled": state.settings.surge_enabled,
+        "zones": await routing.zones(state.redis) if state.settings.surge_enabled else [],
+    }

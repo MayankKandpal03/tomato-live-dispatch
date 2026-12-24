@@ -36,6 +36,7 @@ class Offer(Base):
     status: Mapped[OfferStatus] = mapped_column(
         Enum(OfferStatus, native_enum=False, create_constraint=True)
     )
+    partner_id: Mapped[UUID | None] = mapped_column(ForeignKey("orders.id", name="offer_partner"))
     attempt: Mapped[int]
     distance_m: Mapped[float]
     created_at: Mapped[Instant]

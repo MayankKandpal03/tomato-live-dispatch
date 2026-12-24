@@ -110,3 +110,48 @@ async def locked_rider(db: AsyncSession, rider: UUID) -> Rider:
 
 async def locked_offer(db: AsyncSession, uid: UUID) -> Offer:
     return (await db.execute(select(Offer).where(Offer.id == uid).with_for_update())).scalar_one()
+
+
+# ADDED: Read load and proposed pairing before the final order, offer and rider locks.
+async def pressure(db: AsyncSession, shop: UUID, riders: list[UUID]) -> tuple[int, int]:
+    waiting = await db.scalar(
+        select(func.count())
+        .select_from(Order)
+        .where(
+            Order.restaurant_id == shop,
+            Order.status == Status.READY,
+            Order.rider_id.is_(None),
+            Order.next_dispatch_at.is_not(None),
+        )
+    )
+    slots = await db.scalar(
+        select(func.sum(Rider.capacity - load)).where(Rider.id.in_(riders), Rider.is_active)
+    )
+    return waiting or 0, slots or 0
+
+
+async def partners(db: AsyncSession, riders: list[UUID]) -> dict[UUID, Order]:
+    rows = await db.scalars(
+        select(Order)
+        .where(
+            Order.status == Status.READY, Order.rider_id.in_(riders), Order.batched_with.is_(None)
+        )
+        .order_by(Order.assigned_at.desc())
+    )
+    return {o.rider_id: o for o in rows if o.rider_id}
+
+
+async def proposed(db: AsyncSession, uid: UUID, rider: UUID) -> UUID | None:
+    return await db.scalar(select(Offer.partner_id).where(Offer.id == uid, Offer.rider_id == rider))
+
+
+async def lock_pair(db: AsyncSession, uid: UUID, partner: UUID) -> tuple[Order, Order]:
+    rows = await db.scalars(
+        select(Order)
+        .where(Order.id.in_([uid, partner]))
+        .order_by(Order.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    orders = {o.id: o for o in rows}
+    return orders[uid], orders[partner]

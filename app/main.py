@@ -19,6 +19,7 @@ from app.modules.memberships import router as memberships
 from app.modules.orders import router as orders
 from app.modules.payments import router as payments
 from app.modules.restaurants import router as restaurants
+from app.modules.reviews import router as reviews
 from app.modules.riders import router as riders
 from app.modules.support import router as support
 from app.modules.support.llm_client import LLMClient
@@ -63,6 +64,7 @@ def create_app(settings: Settings, clock: Clock) -> FastAPI:
     app.include_router(orders.router)
     app.include_router(restaurants.router)
     app.include_router(riders.router)
+    app.include_router(reviews.router)
     app.include_router(sse.router)
     app.state.llm = LLMClient(settings)
     app.include_router(support.router)

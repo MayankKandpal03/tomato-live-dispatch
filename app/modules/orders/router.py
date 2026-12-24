@@ -4,6 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Header, Query, Request, Response
 
+from app.core.rate_limit import limit
 from app.modules.auth.deps import DB, CurrentUser, Customer
 from app.modules.dispatch.queue import enqueue
 from app.modules.memberships.service import require_key
@@ -40,6 +41,7 @@ async def create(
     idempotency_key: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
     state = request.app.state
+    await limit(request, "orders", actor.id)
     body, replay = await service.create(
         db, actor, data, require_key(idempotency_key), state.clock, state.settings
     )

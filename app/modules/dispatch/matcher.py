@@ -10,7 +10,7 @@ from app.core.clock import Clock
 from app.core.config import Settings
 from app.core.db import Database
 from app.modules.auth.schemas import Point
-from app.modules.dispatch import repository
+from app.modules.dispatch import repository, routing
 from app.modules.dispatch.models import Offer, OfferStatus
 from app.modules.dispatch.service import available
 from app.modules.orders import repository as orders
@@ -25,7 +25,18 @@ async def dispatch(
     if not snapshot or not available(snapshot) or snapshot.dispatch_attempts != attempt:
         return
 
-    async def try_offer(session: AsyncSession, hit: Nearby | None) -> bool:
+    level = (
+        await routing.zone(db, redis, snapshot, clock.now(), settings)
+        if settings.surge_enabled
+        else "normal"
+    )
+    radius = settings.dispatch_radius_km * 1000
+    if level == "surge":
+        radius = max(radius, 8000)
+
+    async def try_offer(
+        session: AsyncSession, hit: Nearby | None, partner: UUID | None = None
+    ) -> bool:
         order = await orders.get(session, uid, lock=True)
         if not order or not available(order) or order.dispatch_attempts != attempt:
             return True
@@ -46,6 +57,7 @@ async def dispatch(
             order_id=uid,
             rider_id=hit.rider_id,
             status=OfferStatus.PENDING,
+            partner_id=partner,
             attempt=order.dispatch_attempts,
             distance_m=hit.metres,
             created_at=now,
@@ -61,6 +73,7 @@ async def dispatch(
             rider_id=str(hit.rider_id),
             offer_id=str(offer.id),
             expires_at=offer.expires_at.isoformat(),
+            zone=level,
         )
         return True
 
@@ -70,7 +83,7 @@ async def dispatch(
         hits = await nearby(
             redis,
             origin,
-            settings.dispatch_radius_km * 1000,
+            radius,
             limit + 1,
             clock.now(),
             settings.rider_offline_seconds,
@@ -92,8 +105,13 @@ async def dispatch(
                 (h for h in candidates if h.rider_id in loads),
                 key=lambda h: (h.metres, loads[h.rider_id], h.rider_id),
             )
-            for hit in ranked:
-                if await db.transaction(partial(try_offer, hit=hit)):
+            partner = None
+            if settings.batching_enabled and ranked:
+                partner = await routing.prefer(db, redis, snapshot, ranked, clock.now(), settings)
+            for i, hit in enumerate(ranked):
+                if await db.transaction(
+                    partial(try_offer, hit=hit, partner=partner if i == 0 else None)
+                ):
                     return
         if len(hits) <= limit:
             break

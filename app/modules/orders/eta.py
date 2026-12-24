@@ -10,7 +10,11 @@ from app.modules.orders.schemas import OrderView
 
 
 def eta(
-    order: OrderView, now: datetime, settings: Settings, position: Point | None = None
+    order: OrderView,
+    now: datetime,
+    settings: Settings,
+    position: Point | None = None,
+    prior_drop: Point | None = None,
 ) -> int | None:
     if order.status in (Status.CANCELLED, Status.DELIVERED):
         return None
@@ -18,8 +22,15 @@ def eta(
     def travel(a: Point, b: Point) -> float:
         return distance_m(a, b) * settings.road_factor * 3.6 / settings.speed_kmph
 
+    extra = order.stops_before_you * settings.handover_seconds
+
+    def remaining(origin: Point) -> float:
+        if prior_drop and order.stops_before_you:
+            return travel(origin, prior_drop) + travel(prior_drop, order.drop)
+        return travel(origin, order.drop)
+
     if order.status == Status.PICKED_UP:
-        return max(30, ceil(travel(position or order.pickup, order.drop)))
+        return max(30, ceil(remaining(position or order.pickup))) + extra
     wait: float = settings.dispatch_buffer_seconds + settings.first_mile_seconds
     if order.status in (Status.PLACED, Status.ACCEPTED):
         elapsed = (now - (order.accepted_at or order.created_at)).total_seconds()
@@ -28,4 +39,4 @@ def eta(
         wait = (
             travel(position, order.pickup) if position else settings.first_mile_seconds
         ) + settings.pickup_wait_seconds
-    return max(30, ceil(wait + travel(order.pickup, order.drop) + settings.handover_seconds))
+    return max(30, ceil(wait + remaining(order.pickup) + settings.handover_seconds)) + extra

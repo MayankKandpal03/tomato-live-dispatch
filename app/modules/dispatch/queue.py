@@ -10,7 +10,7 @@ from app.core.clock import Clock
 from app.core.config import Settings
 from app.core.db import Database
 from app.core.logging import logger
-from app.modules.dispatch import repository, service
+from app.modules.dispatch import repository, routing, service
 from app.modules.dispatch.matcher import dispatch
 from app.modules.dispatch.models import OfferStatus
 
@@ -68,6 +68,24 @@ async def consume(db: Database, redis: Redis, clock: Clock, settings: Settings) 
             if not rows:
                 return
             messages = rows[0][1]
+        if settings.surge_enabled and len(messages) > 1:
+            now = clock.now()
+            try:
+                priorities = await asyncio.gather(
+                    *(
+                        routing.priority(
+                            db, redis, settings, now, UUID(fields[b"order_id"].decode())
+                        )
+                        for _, fields in messages
+                    )
+                )
+            except (ValueError, KeyError, TypeError):
+                # Malformed rows must still pass through the normal dead-letter handler.
+                priorities = []
+            if priorities:
+                for _, (message, fields) in sorted(zip(priorities, messages, strict=True)):
+                    await process(message, fields)
+                return
         await asyncio.gather(*(process(msg, fields) for msg, fields in messages))
     except ResponseError as exc:
         if "NOGROUP" not in str(exc):

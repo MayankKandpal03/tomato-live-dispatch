@@ -190,6 +190,9 @@ async def simulate(client, args):
             require(result.status_code == 409, "Late offer accepted")
             counts["late_rejected"] += 1
             return
+        if result.status_code == 409 and result.json()["error"]["code"] == "ORDER_UNAVAILABLE":
+            counts["route_changes"] += 1
+            return
         result.raise_for_status()
         require(uid not in assigned, "Double assignment")
         assigned.add(uid)

@@ -55,6 +55,8 @@ class OrderView(Quote):
     currency: str
     note: str | None = None
     address: str | None = None
+    batched: bool = False
+    stops_before_you: int = 0
     prep_minutes: int
     version: int
     eta_seconds: int | None = None

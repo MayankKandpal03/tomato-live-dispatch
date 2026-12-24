@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from pydantic import ValidationError
 
 from app.core.errors import AppError
+from app.core.rate_limit import take
 from app.core.security import decode
 from app.modules.auth.models import Role
 from app.modules.auth.schemas import Actor
@@ -83,6 +84,7 @@ def install(app: FastAPI) -> None:
         if actor.role != Role.RIDER:
             return {"ok": False}
         try:
+            await take(state, "location", actor.id)
             await ping(state.redis, actor.id, actor, Ping.model_validate(data), state.clock.now())
         except (AppError, ValidationError):
             return {"ok": False}

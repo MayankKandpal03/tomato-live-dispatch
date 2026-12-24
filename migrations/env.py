@@ -11,6 +11,7 @@ from app.modules.dispatch import models as dispatch  # noqa: F401
 from app.modules.memberships import models as memberships  # noqa: F401
 from app.modules.orders import models as orders  # noqa: F401
 from app.modules.payments import models as payments  # noqa: F401
+from app.modules.reviews import models as reviews  # noqa: F401
 from app.modules.support import models as support  # noqa: F401
 
 

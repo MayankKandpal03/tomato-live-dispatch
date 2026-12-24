@@ -150,3 +150,12 @@ uv run python scripts/simulate.py --orders 300 --riders 100 --duration 120 --see
 For a quick check, add `--fast` to accept promptly. Normal mode also ignores some offers, tries late acceptance and checks for webhook forgery and replay. Arrival duration excludes the final drain. The report uses server timestamps from the admin audit.
 
 Local Compose run with 300 orders arriving over 120 seconds, 100 riders and a final drain. All 300 delivered, zero invariant violations, 47 offers expired and 15 late accepts were rejected. First-offer p50 was 35 ms and p95 was 109 ms. Acceptance p95 was 19.399 s. All 20 SSE streams ended normally after 122 events in total. The run also collapsed 15 duplicate creates, rejected six forged payments and checked 15 webhook replays. A separate three-order fast run checked three decreasing-distance ETA samples.
+
+## Optional matching and reviews
+
+- `RATE_LIMIT_ENABLED=true` uses per-user Redis buckets and returns 429 with retry information. Payment callbacks are exempt.
+- `SURGE_ENABLED=true` compares waiting orders with nearby free slots, widens the radius to 8 km at a ratio of 1.5 and prioritizes waiting jobs by age and distance. View recent zones at `GET /api/admin/surge`. Prices and the acceptance deadline stay fixed.
+- `BATCHING_ENABLED=true` can pair a second order before pickup. Pickups must be within 300 m, drops within 1.5 km, projected detour at most six minutes and rider distance within 200 m of the closest eligible rider. The stream reports `batched` and `stops_before_you`.
+- After delivery the customer may `POST /api/orders/{id}/reviews` once per party with `{"kind":"rider","stars":5,"comment":"On time"}` or kind `restaurant`. GET the same path for permitted feedback. Aggregate scores are available at `/api/restaurants/{id}/rating` and `/api/riders/{id}/rating`.
+
+All bonuses enabled locally with 100 riders and 200 orders arriving over 40 seconds in fast mode. All 200 delivered, 19 invalidated routes returned to dispatch, 20 streams finished, 33 approach samples passed and the audit found zero violations. First-offer p95 was 376 ms. The baseline and bonus runs used different arrival rates and rider response times.

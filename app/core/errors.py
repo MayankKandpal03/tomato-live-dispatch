@@ -59,6 +59,9 @@ def error_response(request_id: str, exc: Exception) -> JSONResponse:
     error = {"code": code, "message": message, "details": details, "request_id": request_id}
     response = JSONResponse({"error": error}, status_code=status, headers=headers)
     # FIXED: Response headers compare names case-insensitively.
+    if status == 429 and "retry_after" in details:
+        response.headers["Retry-After"] = str(details["retry_after"])
+        response.headers["X-RateLimit-Remaining"] = "0"
     if status in (429, 503):
         response.headers.setdefault("Retry-After", "1")
     return response
