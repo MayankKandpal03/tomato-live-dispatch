@@ -17,6 +17,8 @@ docker compose up -d --build --wait
 bash scripts/check_release.sh http://localhost:8000
 ```
 
+Open [Tomato Live](http://localhost:8000/) for the role-based app or the [standalone map](http://localhost:8000/demo/) for read-only tracking. See the [local demo instructions](#interactive-delivery-demo) to try a full mock delivery.
+
 Open [Swagger UI](http://localhost:8000/docs) or download [OpenAPI](http://localhost:8000/openapi.json). [Health](http://localhost:8000/health) checks the process. [Readiness](http://localhost:8000/ready) also checks Redis and the PostgreSQL migration revision. [Metrics](http://localhost:8000/metrics) exposes Prometheus process counters.
 
 ```text
@@ -53,15 +55,15 @@ uv run pytest -q
 uv run pytest -q -m release tests/integration/test_release.py
 ```
 
-The default suite includes integration and race tests as they are added. It excludes `release` and external `live` checks. The release test builds a separate Compose project, verifies the non-root API process, restarts it and checks the migration head and readiness again.
+The default suite includes integration and race tests. It excludes `release` and external `live` checks. The release test builds a separate Compose project, verifies the non-root API process, restarts it and checks the migration head and readiness again.
 
 For a public release, keep the host awake and forward only HTTPS traffic to the loopback API. Disable proxy access logs (for nginx, set `access_log off;` in the server block). Uvicorn access logging is disabled in the image. Keep both data ports private. Run `bash scripts/check_release.sh "$PUBLIC_URL"` with the HTTPS origin. The check requires direct 200 responses with valid probe, schema and Swagger content.
 
-## How dispatch will work
+## How dispatch works
 
-The order API will commit the READY transition before waking a separate dispatch worker. Redis will rank nearby riders. PostgreSQL will reserve capacity and enforce one live offer per order. A rider has 30 seconds to accept. An expired offer releases its reservation and the worker tries another rider.
+The order API commits the READY transition before waking a separate dispatch worker. Redis ranks nearby riders. PostgreSQL reserves capacity and enforces one live offer per order. A rider has 30 seconds to accept. An expired offer releases its reservation and the worker tries another rider.
 
-## Planned customer tracking contract
+## Customer tracking contract
 
 Use a customer token for an order owned by that customer. Treat identifiers and coordinates in examples as illustrative.
 
@@ -82,10 +84,6 @@ A reconnect starts with a fresh snapshot. Heartbeat comments are connection chec
 ### Socket.IO
 
 Connect to `/socket.io` with the WebSocket transport and pass the bearer token value in the connection's `auth.token` field. Emit `order:subscribe` with `{"order_id":"<uuid>"}`. Wait for a successful acknowledgment before displaying updates. Listen for `order:snapshot`, `order:status` and `order:location`. Clear the marker on a terminal status. Emit `order:unsubscribe` with the same order ID when leaving.
-
-## Verification targets
-
-The planned simulator will exercise 100 moving riders with both 200 orders and a 300-order, two-minute run. The release report must show actual offer latency, duplicate effects and rider-capacity checks. The invariant target is zero violations. The public URL and measured results will be published after verification.
 
 ## Identity
 
@@ -159,3 +157,17 @@ Local Compose run with 300 orders arriving over 120 seconds, 100 riders and a fi
 - After delivery the customer may `POST /api/orders/{id}/reviews` once per party with `{"kind":"rider","stars":5,"comment":"On time"}` or kind `restaurant`. GET the same path for permitted feedback. Aggregate scores are available at `/api/restaurants/{id}/rating` and `/api/riders/{id}/rating`.
 
 All bonuses enabled locally with 100 riders and 200 orders arriving over 40 seconds in fast mode. All 200 delivered, 19 invalidated routes returned to dispatch, 20 streams finished, 33 approach samples passed and the audit found zero violations. First-offer p95 was 376 ms. The baseline and bonus runs used different arrival rates and rider response times.
+
+## Interactive delivery demo
+
+Open [Tomato Live](http://127.0.0.1:8000/) to register or sign in as a customer, restaurant or rider. Admins use a privately seeded account. The app also accepts an evaluation token. Credentials stay in memory until sign-out or reload. Customers enter items and prices directly, as in the API contract.
+
+For a disposable local walkthrough after setup, run
+
+```bash
+EVAL_ENABLED=true DEMO_ENABLED=true docker compose up -d --build --wait
+```
+
+Choose **Try a demo delivery**. As the customer, create an order, review the quote and choose **Pay in demo**. Switch to Restaurant, accept and mark ready. Switch to Rider, accept the offer and pick up. Check the customer's live map, deliver as the rider, then rate both parties as the customer.
+
+The mock provider uses the same signed webhook and never moves money. The demo button and payment route require both flags. Keep `DEMO_ENABLED=false` for evaluation. The separate [tracking page](http://127.0.0.1:8000/demo/) is available independently.

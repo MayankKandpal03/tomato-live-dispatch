@@ -12,6 +12,7 @@ COPY --from=dependencies /app/.venv .venv
 COPY alembic.ini ./
 COPY app app
 COPY web/demo web/demo
+COPY web/client web/client
 COPY migrations migrations
 USER 10001:10001
 EXPOSE 8000

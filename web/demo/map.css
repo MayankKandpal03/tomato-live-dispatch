@@ -30,3 +30,13 @@ i:last-child { background: #138967 }
   section { width: 100% }
   .canvas { min-height: 48vh }
 }
+
+.embedded header, .embedded h1, .embedded #stop { display:none }
+.embedded main { width: 100%; min-height: 100vh; border: 0; border-radius: 0; margin: 0 }
+.embedded section { padding: 22px; width: min(39%,260px) }
+.embedded #eta { font-size: 23px }
+@media (max-width:740px) {
+  .embedded section { width: 100%; padding: 12px 18px }
+  .embedded .canvas { min-height: 270px }
+  .embedded p { margin: 5px 0 }
+}

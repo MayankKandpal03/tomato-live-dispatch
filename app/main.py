@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.core import metrics, probes
@@ -14,6 +15,7 @@ from app.core.middleware import install_http
 from app.core.redis import redis_client
 from app.modules.admin import router as admin
 from app.modules.auth import router as auth
+from app.modules.eval import demo
 from app.modules.eval import router as evaluation
 from app.modules.memberships import router as memberships
 from app.modules.orders import router as orders
@@ -74,6 +76,15 @@ def create_app(settings: Settings, clock: Clock) -> FastAPI:
     )
     if settings.eval_enabled:
         app.include_router(evaluation.router)
+        if settings.demo_enabled:
+            app.include_router(demo.router)
+    client = Path(__file__).resolve().parents[1] / "web/client"
+    app.mount("/assets", StaticFiles(directory=client))
+
+    @app.get("/", include_in_schema=False)
+    async def home() -> FileResponse:
+        return FileResponse(client / "index.html")
+
     return app
 
 

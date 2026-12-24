@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     webhook_tolerance_seconds: PositiveInt = 300
     webhook_duplicate_status: Literal[200, 409] = 409
     eval_enabled: bool = False
+    demo_enabled: bool = False
     admin_email: EmailStr | None = None
     admin_password: SecretStr | None = None
 
