@@ -6,6 +6,7 @@ from sqlalchemy import Connection
 
 from app.core.config import Settings
 from app.core.db import Base, Database
+from app.modules.auth import models  # noqa: F401  # ADDED: register identity metadata.
 
 
 def migrate(connection: Connection) -> None:

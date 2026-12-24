@@ -9,6 +9,8 @@ from app.core.config import Settings
 from app.core.db import Database
 from app.core.middleware import install_http
 from app.core.redis import redis_client
+from app.modules.auth import router as auth
+from app.modules.eval import router as evaluation
 
 
 # ADDED: Always dispose the engine even if Redis setup or shutdown fails.
@@ -33,6 +35,10 @@ def create_app(settings: Settings, clock: Clock) -> FastAPI:
     install_http(app, settings)
     app.include_router(probes.router)
     app.include_router(metrics.router)
+    # ADDED: Hide the evaluation surface entirely outside the grader instance.
+    app.include_router(auth.router)
+    if settings.eval_enabled:
+        app.include_router(evaluation.router)
     return app
 
 

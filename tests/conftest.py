@@ -115,3 +115,37 @@ def service_settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
     monkeypatch.setenv("DATABASE_URL", database)
     monkeypatch.setenv("REDIS_URL", redis)
     return Settings(_env_file=None)
+
+
+# ADDED: Each business flow gets fresh profile IDs and a lifespan-managed application.
+@pytest.fixture
+async def client(service_settings: Settings, clock: AdjustableClock) -> AsyncIterator[AsyncClient]:
+    from app.main import create_app
+
+    service_settings.eval_enabled = True
+    application = create_app(service_settings, clock)
+    async with application.router.lifespan_context(application):
+        async with AsyncClient(
+            transport=ASGITransport(app=application), base_url="http://test"
+        ) as http:
+            yield http
+
+
+@pytest.fixture
+async def cohort(client: AsyncClient) -> dict:
+    response = await client.post(
+        "/api/eval/actors",
+        json={
+            "riders": 3,
+            "restaurants": 2,
+            "customers": 2,
+            "near": {"lat": 28.61, "lng": 77.2},
+            "rider_capacity": 2,
+        },
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def bearer(identity: dict) -> dict[str, str]:
+    return {"Authorization": "Bearer " + identity["token"]}
