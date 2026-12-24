@@ -4,7 +4,7 @@
 
 Tomato Live is a food delivery backend for a single city. The goal is to find a nearby rider when food is ready, prevent double assignment and show customers a live ETA.
 
-**Available locally** · FastAPI serves health, readiness, metrics and interactive API docs. Dispatch, tracking and the simulator are planned. No public deployment or load-test results yet.
+**Available locally** · FastAPI serves orders, payments, rider dispatch, support, live tracking, a map and interactive API docs. Deployment is deferred.
 
 ## Quick start
 
@@ -131,3 +131,9 @@ Open [the map](http://127.0.0.1:8000/demo/) with an order ID and the owning cust
 - Connect Socket.IO at `/socket.io` using `{auth:{token},transports:["websocket"]}`. Emit `order:subscribe` with `{order_id}` and check the `{ok}` acknowledgement. Listen for the same event names prefixed with `order:`. Emit `order:unsubscribe` with the same ID. Riders can send `rider:location` and listen for `offer:new` and `offer:expired`. The offers endpoint remains authoritative.
 
 The worker relays committed updates. Pings publish a rider ID from Redis. Viewers share batched assignment checks and refresh after a missed notification. Events carry the latest state and can coalesce under load.
+
+## Support
+
+`POST /api/support/ask` takes `{"question":"Why is my order late?","order_id":"…"}`. Customers may omit the ID to select their latest active order. Admins must supply it. The worker classifies delays after a five-minute grace period. Admins see counts and examples at `GET /api/admin/delays`.
+
+Without credentials the endpoint runs local order, ETA and delay tools and returns `fallback: true`. For optional [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/gpt-oss-20b/), set `LLM_PROVIDER=cloudflare`, `CLOUDFLARE_ACCOUNT_ID` and `LLM_API_KEY` privately. The adapter sends a generic intent and locale, validates tool calls and caches selections. Order data is always refreshed. A shared daily guard limits requests. Provider errors use the local path. Live inference needs a separate check with credentials.

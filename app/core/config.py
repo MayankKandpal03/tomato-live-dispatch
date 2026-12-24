@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     pickup_wait_seconds: PositiveInt = 60
     handover_seconds: PositiveInt = 60
 
+    cloudflare_account_id: str | None = None
     llm_provider: str | None = None
     llm_api_key: SecretStr | None = None
     llm_model: str | None = None

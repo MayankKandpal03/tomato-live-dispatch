@@ -20,6 +20,8 @@ from app.modules.orders import router as orders
 from app.modules.payments import router as payments
 from app.modules.restaurants import router as restaurants
 from app.modules.riders import router as riders
+from app.modules.support import router as support
+from app.modules.support.llm_client import LLMClient
 from app.modules.tracking import socketio_gateway, sse
 from app.modules.tracking.hub import Hub
 
@@ -62,6 +64,8 @@ def create_app(settings: Settings, clock: Clock) -> FastAPI:
     app.include_router(restaurants.router)
     app.include_router(riders.router)
     app.include_router(sse.router)
+    app.state.llm = LLMClient(settings)
+    app.include_router(support.router)
     socketio_gateway.install(app)
     app.mount(
         "/demo", StaticFiles(directory=Path(__file__).resolve().parents[1] / "web/demo", html=True)
