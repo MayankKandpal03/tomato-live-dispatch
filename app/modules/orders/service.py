@@ -30,6 +30,7 @@ from app.modules.orders.schemas import (
     StatusInput,
 )
 from app.modules.orders.state_machine import authorize, visible
+from app.modules.payments.repository import refund_original
 from app.modules.restaurants.service import restaurant
 
 
@@ -174,6 +175,7 @@ async def change(
         order.refundable_amount = terms.refundable_amount
         if order.payment_status == PaymentStatus.PAID:
             order.payment_status = PaymentStatus.REFUND_PENDING
+            await refund_original(db, order.id)
         order.next_dispatch_at = None
     if target == Status.READY:
         order.next_dispatch_at = now

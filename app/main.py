@@ -13,6 +13,7 @@ from app.modules.auth import router as auth
 from app.modules.eval import router as evaluation
 from app.modules.memberships import router as memberships
 from app.modules.orders import router as orders
+from app.modules.payments import router as payments
 from app.modules.restaurants import router as restaurants
 
 
@@ -40,6 +41,7 @@ def create_app(settings: Settings, clock: Clock) -> FastAPI:
     app.include_router(metrics.router)
     # ADDED: Hide the evaluation surface entirely outside the grader instance.
     app.include_router(auth.router)
+    app.include_router(payments.router)
     app.include_router(memberships.router)
     app.include_router(orders.router)
     app.include_router(restaurants.router)

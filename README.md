@@ -104,3 +104,7 @@ All money is integer paise. Browse `GET /api/restaurants` and send a customer to
 Standard delivery costs ₹30 for the first 5 km. A 30-day Plus demo waives that amount. Each additional started kilometre costs ₹10. Use `POST /api/memberships/activate` with an idempotency key to activate Plus. Evaluation customers receive this term automatically.
 
 Creation returns a frozen 201 receipt for 48 hours. Read the current state at `GET /api/orders/{id}`. Check `GET /api/orders/{id}/cancellation-policy` before posting `{"status":"CANCELLED"}` to `/api/orders/{id}/status`. Customers can cancel PLACED. The owning restaurant or admin can cancel until pickup. A separate worker expires unpaid orders after 15 minutes outside evaluation.
+
+## Mock payment
+
+`POST /api/payments/webhook` accepts `{"id":"evt_1","type":"payment.succeeded","data":{"order_id":"<uuid>","amount":36000}}`. Send `X-Signature: t=<unix seconds>,v1=<hex>`. Compute HMAC-SHA256 using WEBHOOK_SECRET over the timestamp, a dot and the original request bytes. Use the order's total in paise. Replays return 409 by default. Once paid, the owning restaurant can post ACCEPTED and then READY. Late and additional charges are refunded by the mock worker.

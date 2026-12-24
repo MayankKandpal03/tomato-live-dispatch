@@ -1,0 +1,64 @@
+# ADDED: Parse JSON only after authenticating the unchanged request body.
+from typing import Annotated
+
+from fastapi import APIRouter, Header, Request
+from prometheus_client import Counter
+from pydantic import ValidationError
+
+from app.core.errors import AppError
+from app.modules.auth.deps import DB
+from app.modules.payments import service
+from app.modules.payments.schemas import Charge, Event
+from app.modules.payments.signature import verify
+
+router = APIRouter(prefix="/api/payments", tags=["Payments"])
+outcomes = Counter("payment_events", "Verified payment outcomes", ["outcome"])
+
+
+@router.post(
+    "/webhook",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": Event.model_json_schema(),
+                    "example": {
+                        "id": "evt_1",
+                        "type": "payment.succeeded",
+                        "data": {"order_id": "<uuid>", "amount": 36000},
+                    },
+                }
+            },
+        }
+    },
+)
+async def webhook(
+    request: Request, db: DB, x_signature: Annotated[str, Header()] = ""
+) -> dict[str, bool]:
+    state = request.app.state
+    settings = state.settings
+    now = state.clock.now()
+    raw = await request.body()
+    header = x_signature if len(request.headers.getlist("x-signature")) == 1 else ""
+    digest = verify(
+        raw,
+        header,
+        settings.webhook_secret.get_secret_value(),
+        int(now.timestamp()),
+        settings.webhook_tolerance_seconds,
+    )
+    try:
+        event = Event.model_validate_json(raw)
+        if event.type != "payment.succeeded":
+            return {"ignored": True}
+        charge = Charge.model_validate(event.data)
+    except ValidationError:
+        raise AppError("VALIDATION_ERROR", 422, "Invalid payment event") from None
+    result = await service.apply(db, event.id, digest, charge, now)
+    outcomes.labels(result).inc()
+    if result == "DUPLICATE":
+        if settings.webhook_duplicate_status == 409:
+            raise AppError("WEBHOOK_REPLAYED", 409, "Event already received")
+        return {"duplicate": True}
+    return {"received": True}

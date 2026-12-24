@@ -149,3 +149,54 @@ async def cohort(client: AsyncClient) -> dict:
 
 def bearer(identity: dict) -> dict[str, str]:
     return {"Authorization": "Bearer " + identity["token"]}
+
+
+# ADDED: Exercise the deployed wire shape with synthetic signed events.
+@pytest.fixture
+def pay(client: AsyncClient, clock: AdjustableClock, service_settings: Settings):
+    import hmac
+    import json
+    from uuid import uuid4
+
+    async def send(
+        order: dict,
+        *,
+        event_id: str | None = None,
+        amount: int | None = None,
+        age: int = 0,
+        valid: bool = True,
+    ):
+        data = {"order_id": order["id"], "amount": order["total"] if amount is None else amount}
+        raw = json.dumps(
+            {"id": event_id or str(uuid4()), "type": "payment.succeeded", "data": data}
+        ).encode()
+        stamp = int(clock.now().timestamp()) - age
+        secret = service_settings.webhook_secret.get_secret_value()
+        sig = hmac.new(secret.encode(), str(stamp).encode() + b"." + raw, "sha256").hexdigest()
+        return await client.post(
+            "/api/payments/webhook",
+            content=raw if valid else raw + b" ",
+            headers={"X-Signature": f"t={stamp},v1={sig}", "Content-Type": "application/json"},
+        )
+
+    return send
+
+
+@pytest.fixture
+def place(client: AsyncClient, cohort: dict):
+    from uuid import uuid4
+
+    async def create(**fields):
+        r = await client.post(
+            "/api/orders",
+            headers=bearer(cohort["customers"][0]) | {"Idempotency-Key": str(uuid4())},
+            json={
+                "restaurant_id": cohort["restaurants"][0]["id"],
+                "items": [{"name": "Roll", "quantity": 2, "price": 18000}],
+                **fields,
+            },
+        )
+        assert r.status_code == 201, r.text
+        return r.json()
+
+    return create
