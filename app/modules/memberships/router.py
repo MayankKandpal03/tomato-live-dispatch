@@ -21,7 +21,7 @@ async def activate(
     request: Request,
     actor: Customer,
     db: DB,
-    idempotency_key: Annotated[str | None, Header()] = None,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
 ) -> service.Term:
     return await service.activate(
         db, actor.id, service.require_key(idempotency_key), request.app.state.clock

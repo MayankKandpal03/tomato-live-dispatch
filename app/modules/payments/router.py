@@ -34,7 +34,7 @@ outcomes = Counter("payment_events", "Verified payment outcomes", ["outcome"])
     },
 )
 async def webhook(
-    request: Request, db: DB, x_signature: Annotated[str, Header()] = ""
+    request: Request, db: DB, x_signature: Annotated[str, Header(alias="X-Signature")]
 ) -> dict[str, bool]:
     state = request.app.state
     settings = state.settings

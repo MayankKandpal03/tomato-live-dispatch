@@ -171,3 +171,7 @@ EVAL_ENABLED=true DEMO_ENABLED=true docker compose up -d --build --wait
 Choose **Try a demo delivery**. As the customer, create an order, review the quote and choose **Pay in demo**. Switch to Restaurant, accept and mark ready. Switch to Rider, accept the offer and pick up. Check the customer's live map, deliver as the rider, then rate both parties as the customer.
 
 The mock provider uses the same signed webhook and never moves money. The demo button and payment route require both flags. Keep `DEMO_ENABLED=false` for evaluation. The separate [tracking page](http://127.0.0.1:8000/demo/) is available independently.
+
+## Contract checks
+
+The [OpenAPI document](http://127.0.0.1:8000/openapi.json) identifies the required `Idempotency-Key` and `X-Signature` headers. `tests/integration/test_contract.py` checks the required methods, grading hooks in evaluation mode, SSE and response fields. The actor hook stays disabled by default.

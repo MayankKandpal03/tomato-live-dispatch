@@ -38,7 +38,7 @@ async def create(
     data: OrderInput,
     actor: Customer,
     db: DB,
-    idempotency_key: Annotated[str | None, Header()] = None,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
 ) -> dict[str, Any]:
     state = request.app.state
     await limit(request, "orders", actor.id)

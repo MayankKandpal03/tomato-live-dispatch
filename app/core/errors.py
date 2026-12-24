@@ -39,7 +39,22 @@ def error_response(request_id: str, exc: Exception) -> JSONResponse:
     if isinstance(exc, AppError):
         status, code, message, details = exc.http_status, exc.code, exc.message, exc.details
     elif isinstance(exc, RequestValidationError):
-        status, code, message = 422, "VALIDATION_ERROR", "Invalid request"
+        # FIXED: Required OpenAPI headers retain their domain-specific HTTP errors.
+        missing = {
+            err["loc"][-1]
+            for err in exc.errors()
+            if err["type"] == "missing" and err["loc"][:1] == ("header",)
+        }
+        if "Idempotency-Key" in missing:
+            status, code, message = (
+                400,
+                "IDEMPOTENCY_KEY_REQUIRED",
+                "Supply a valid Idempotency-Key",
+            )
+        elif "X-Signature" in missing:
+            status, code, message = 401, "INVALID_SIGNATURE", "Invalid signature"
+        else:
+            status, code, message = 422, "VALIDATION_ERROR", "Invalid request"
     elif isinstance(exc, HTTPException):
         status = exc.status_code
         # FastAPI reports invalid JSON byte encoding as a parsing error.
