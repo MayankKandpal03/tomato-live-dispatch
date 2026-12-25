@@ -181,16 +181,17 @@ Use `--fast` to accept promptly. Normal mode ignores about 10% of offers and att
 
 ### Local results
 
-Measured on [93fc58a](https://github.com/MayankKandpal03/tomato-live-dispatch/commit/93fc58a) with separate API and worker containers. The two profiles use different arrival rates and simulated response times. Acceptance includes rider polling and the scripted delay.
+Measured locally with 100 moving riders per run. Both 300-order runs used the Compose grading setup with separate API and worker containers. The 200-order run used host API and worker processes with Docker data services. The acceptance column includes polling and simulated rider delay.
 
-| Profile | Paid, assigned and delivered | READY to first offer p50 / p95 | Offer to acceptance p50 / p95 | SSE streams ended | Invariant violations |
-|---|---:|---:|---:|---:|---:|
-| Standard | 300/300 | 51 / 130 ms | 11.791 / 19.697 s | 20/20 | 0 |
-| Bonus | 200/200 | 146 / 244 ms | 1.587 / 2.467 s | 20/20 | 0 |
+| Profile | Delivered | Receipt span | First create to last delivery | READY to offer p50 / p95 | Offer to acceptance p50 / p95 | Completed SSE streams | Violations |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Prompt acceptance | 300/300 | 87.502 s | 108.076 s | 158 / 433 ms | 3.024 / 8.010 s | 20/20 | 0 |
+| Standard | 300/300 | 120.375 s | 197.436 s | 161 / 387 ms | 11.844 / 21.282 s | 20/20 | 0 |
+| Bonus | 200/200 | 43.270 s | 60.580 s | 735 / 6209 ms | 2.926 / 8.601 s | 20/20 | 0 |
 
-The standard run re-dispatched 53 expired offers and rejected 14 late accepts. The bonus run re-dispatched 21 changed routes. Across both runs the API collapsed 25 duplicate creates, rejected 10 forged webhooks and rejected 25 webhook replays. SSE delivered 124 and 189 events respectively. All 62 checks of ETA while approaching a stop passed.
+The prompt-acceptance run delivered all 300 orders inside two minutes. The standard run included 38 ignored offers and 19 late accepts. All 57 expired, all 19 late accepts were rejected and every order reached a new rider when required. The API also collapsed 15 duplicate creates and rejected 6 forged payments and 15 webhook replays. PostgreSQL recorded at most two occupied slots per rider, no double assignment and no acceptance at or after the 30-second deadline.
 
-One additional standard run timed out at 298/300. Both outstanding orders received initial offers within 145 ms. After repeated 30-second expiries the worker kept offering them to other riders. The simulator stops polling when its drain limit expires. A fixed seed does not determine which simulated rider receives each offer.
+An earlier 85-second run with host API and worker processes stopped on HTTP 503 after 268 creates. The same schedule completed in Compose. An earlier standard run stopped at 299 deliveries after repeated expiries. The simulator now seeds offer responses by order and keeps the same 90-second drain limit. These timings describe the local runs. Public-host performance remains unverified.
 
 ## Optional matching and reviews
 
