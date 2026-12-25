@@ -2,15 +2,13 @@
 import json
 from collections.abc import AsyncIterator
 from contextlib import aclosing
-from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.metrics import connections
-from app.core.security import decode, unauthenticated
+from app.modules.auth.deps import CurrentUser
 from app.modules.tracking.service import authorize, frames
 
 router = APIRouter(tags=["Tracking"])
@@ -24,17 +22,9 @@ router = APIRouter(tags=["Tracking"])
 async def track(
     id: UUID,
     request: Request,
-    credentials: Annotated[
-        HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))
-    ],
-    token: str | None = None,
+    actor: CurrentUser,
 ) -> StreamingResponse:
     state = request.app.state
-    if "Authorization" in request.headers:
-        if credentials is None or (token and credentials.credentials != token):
-            raise unauthenticated()
-        token = credentials.credentials
-    actor = decode(state.settings, token or "")
     order = await authorize(state, id, actor)
 
     async def stream() -> AsyncIterator[str]:

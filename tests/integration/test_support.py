@@ -192,3 +192,25 @@ async def test_provider_daily_limit(state):
         assert not await reserve(session, day)
         assert await reserve(session, date(2050, 1, 2))
         # Session closes without committing any synthetic usage.
+
+
+async def test_prior_payment_delay_does_not_hide_current_shortage(
+    client, clock, cohort, place, pay
+):
+    order = await place()
+    clock.advance(181)
+    await pay(order)
+    for status in ("ACCEPTED", "READY"):
+        result = await client.post(
+            f"/api/orders/{order['id']}/status",
+            headers=bearer(cohort["restaurants"][0]),
+            json={"status": status},
+        )
+        assert result.status_code == 200
+    clock.advance(1500)
+    answer = await client.post(
+        "/api/support/ask",
+        headers=bearer(cohort["customers"][0]),
+        json={"order_id": order["id"], "question": "Why is it late?"},
+    )
+    assert answer.json()["delay_reason"] == "NO_RIDER_AVAILABLE"

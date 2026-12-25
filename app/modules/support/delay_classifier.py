@@ -22,8 +22,6 @@ def classify(
     ):
         return []
     reasons = []
-    if order.paid_at and (order.paid_at - order.created_at).total_seconds() > 180:
-        reasons.append("PAYMENT_DELAY")
     if order.accepted_at and (order.ready_at or now) - order.accepted_at > timedelta(
         minutes=order.prep_minutes + 5
     ):
@@ -45,4 +43,7 @@ def classify(
         reasons.append("RIDER_OFFLINE")
     if detour:
         reasons.append("BATCH_DETOUR")
+    # FIXED: Historical payment latency must not displace a current delay.
+    if order.paid_at and (order.paid_at - order.created_at).total_seconds() > 180:
+        reasons.append("PAYMENT_DELAY")
     return reasons or ["UNKNOWN"]

@@ -108,7 +108,10 @@ async def frames(state: State, order: Order, actor: Actor) -> AsyncGenerator[Fra
                     if previous["version"] != old_version:
                         continue
                 yield "status", data
-            elif any(previous[key] != data[key] for key in ("rider", "stale", "offline")):
+            elif any(
+                previous[key] != data[key]
+                for key in ("rider", "stale", "offline", "eta_seconds", "stops_before_you")
+            ):
                 yield "location", data
             if terminal:
                 yield "end", {"status": order.status, "order_id": str(uid)}

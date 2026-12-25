@@ -26,7 +26,7 @@ async def test_live_order_and_privacy(client, state, cohort, ready_order, ping):
     path = f"/api/orders/{uid}/track"
     assert (await client.get(path, headers=bearer(other))).status_code == 404
     assert (await client.get(path, headers=bearer(rider))).status_code == 403
-    assert (await client.get("/demo/")).status_code == 200
+    assert (await client.get(path, params={"token": owner["token"]})).status_code == 401
     await ping(rider)
     await dispatch(state.db, state.redis, state.clock, state.settings, uid, 0)
     url = f"/api/riders/{rider['id']}/offers"
@@ -188,3 +188,27 @@ async def test_store_failure_is_not_rider_silence(
         json={"order_id": order["id"], "question": "Why is it late?"},
     )
     assert reply.json()["delay_reason"] == "UNKNOWN"
+
+
+async def test_eta_refresh_without_ping(state, clock, cohort, client, place, pay):
+    from contextlib import aclosing
+
+    from app.core.security import decode
+    from app.modules.tracking.service import authorize, frames
+
+    order = await place()
+    await pay(order)
+    response = await client.post(
+        f"/api/orders/{order['id']}/status",
+        headers=bearer(cohort["restaurants"][0]),
+        json={"status": "ACCEPTED"},
+    )
+    assert response.status_code == 200
+    owner = decode(state.settings, cohort["customers"][0]["token"])
+    current = await authorize(state, UUID(order["id"]), owner)
+    async with aclosing(frames(state, current, owner)) as events:
+        _, before = await anext(events)
+        clock.advance(300)
+        kind, after = await asyncio.wait_for(anext(events), 7)
+        assert kind == "location"
+        assert after["eta_seconds"] == before["eta_seconds"] - 300
