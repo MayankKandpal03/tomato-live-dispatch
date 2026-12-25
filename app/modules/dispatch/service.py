@@ -16,6 +16,7 @@ from app.modules.dispatch.models import Offer, OfferStatus
 from app.modules.dispatch.routing import comparison, route
 from app.modules.orders import repository as orders
 from app.modules.orders.models import Order, PaymentStatus, Status
+from app.modules.riders.location_store import fresh_point
 
 
 def available(order: Order) -> bool:
@@ -57,7 +58,7 @@ async def respond(
     redis: Redis | None = None,
     clock: Clock | None = None,
 ) -> tuple[UUID, int | None]:
-    # FIXED: Redis reads must finish before acquiring database locks.
+    # Rank alternatives outside the lock. Verify the final position under the lock.
     sample = proposed = None
     if order_id is None and actor:
         identity = await db.transaction(lambda s: repository.owner(s, uid, actor.id))
@@ -82,14 +83,14 @@ async def respond(
             order = await orders.get(session, target, lock=True)
         if order is None:
             raise AppError("NOT_FOUND", 404, "Order not found")
-        if action == OfferStatus.REPLACED:
+        if action == OfferStatus.REPLACED and actor:
             offer = await repository.pending(session, target)
             if not offer:
                 raise AppError("OFFER_NOT_PENDING", 409, "No pending offer")
         else:
             offer = await repository.locked_offer(session, uid)
         if offer.status != OfferStatus.PENDING:
-            if action == OfferStatus.EXPIRED or action == offer.status == OfferStatus.ACCEPTED:
+            if actor is None or action == offer.status == OfferStatus.ACCEPTED:
                 return target, None, offer.status
             if offer.status == OfferStatus.EXPIRED:
                 raise AppError("OFFER_EXPIRED", 409, "Offer expired")
@@ -99,13 +100,22 @@ async def respond(
         if not available(order):
             raise AppError("ORDER_UNAVAILABLE", 409, "Order unavailable")
         rider = await repository.locked_rider(session, offer.rider_id)
+        # FIXED: An offline sweep can race a new ping, cancellation or acceptance.
+        result = action
+        point = None
+        if action == OfferStatus.ACCEPTED or (action == OfferStatus.REPLACED and not actor):
+            if not redis or not clock or not settings:
+                raise AppError("SERVICE_UNAVAILABLE", 503, "Presence check unavailable")
+            point = await fresh_point(redis, rider.id, clock, settings.rider_offline_seconds)
+            if not point:
+                result = OfferStatus.REPLACED
+            elif action == OfferStatus.REPLACED:
+                return target, None, offer.status
         now = await repository.wall_time(session)
         if now >= offer.expires_at:
             result = OfferStatus.EXPIRED
         elif action == OfferStatus.EXPIRED:
             return target, None, offer.status
-        else:
-            result = action
         if result != OfferStatus.ACCEPTED:
             await release(session, order, offer, rider, result, now)
             return target, order.dispatch_attempts, result
@@ -114,11 +124,9 @@ async def respond(
             plan = None
             if (
                 sample
-                and sample.seen_at
-                and clock
+                and point == sample.point
                 and settings
                 and partner.rider_id == rider.id
-                and (clock.now() - sample.seen_at).total_seconds() < settings.rider_offline_seconds
                 and rider.is_active
                 and rider.active_orders + rider.reserved_slots <= rider.capacity
             ):
@@ -159,7 +167,7 @@ async def respond(
 
     target, attempt, result = await db.transaction(work)
     # Commit the expired reservation before returning the conflict.
-    if result == OfferStatus.EXPIRED and action != OfferStatus.EXPIRED:
+    if result == OfferStatus.EXPIRED and actor is not None:
         raise AppError("OFFER_EXPIRED", 409, "Offer expired")
     if result == OfferStatus.REPLACED and action == OfferStatus.ACCEPTED:
         raise AppError("ORDER_UNAVAILABLE", 409, "Route changed. A new offer will be sent.")

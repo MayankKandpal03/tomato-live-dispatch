@@ -19,10 +19,9 @@ def check_rider(uid: UUID, actor: Actor) -> None:
         raise AppError("FORBIDDEN", 403, "Access denied")
 
 
-async def ping(redis: Redis, uid: UUID, actor: Actor, data: Ping, now: datetime) -> None:
-    check_rider(uid, actor)
+async def ping(redis: Redis, actor: Actor, data: Ping, now: datetime) -> None:
     try:
-        await location_store.store(redis, uid, data, now)
+        await location_store.store(redis, actor.id, data, now)
     except RedisError as exc:
         raise AppError("SERVICE_UNAVAILABLE", 503, "Location store unavailable") from exc
     pings.inc()

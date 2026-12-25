@@ -87,7 +87,7 @@ def install(app: FastAPI) -> None:
             return {"ok": False}
         try:
             await take(state, "location", actor.id)
-            await ping(state.redis, actor.id, actor, Ping.model_validate(data), state.clock.now())
+            await ping(state.redis, actor, Ping.model_validate(data), state.clock.now())
         except (AppError, ValidationError):
             return {"ok": False}
         return {"ok": True}

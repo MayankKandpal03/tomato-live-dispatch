@@ -125,8 +125,10 @@ async def test_300_ready_40_dispatchers(state, fleet, ping):
 
 
 @pytest.mark.parametrize("expiry", [False, True], ids=["cancel-accept-pickup", "accept-expire"])
-async def test_200_competing_transitions(client, cohort, state, fleet, expiry):
+async def test_200_competing_transitions(client, cohort, state, fleet, expiry, ping):
     riders, ids = fleet
+    for rider in riders:
+        await ping(rider)
     ids = ids[:200]
     attempts = [uuid4() for _ in ids]
     async with state.db.sessions.begin() as session:

@@ -13,6 +13,7 @@ from app.modules.dispatch import repository, routing
 from app.modules.dispatch.models import Offer, OfferStatus
 from app.modules.dispatch.service import available
 from app.modules.orders import repository as orders
+from app.modules.riders.location_store import fresh_point
 from app.modules.riders.schemas import Nearby
 
 
@@ -37,6 +38,9 @@ async def dispatch(
     if level == "surge":
         radius = max(radius, 8000)
 
+    class RiderMoved(Exception):
+        pass
+
     async def try_offer(
         session: AsyncSession, hit: Nearby | None, partner: UUID | None = None
     ) -> bool:
@@ -56,10 +60,10 @@ async def dispatch(
             return True
         if not await repository.reserve(session, hit.rider_id):
             return False
-        # FIXED: The candidate can age out during either database lock wait.
-        if clock.now() >= hit.expires_at:
-            await session.rollback()
-            return False
+        # FIXED: Re-rank if the candidate moved during either database lock wait.
+        point = await fresh_point(redis, hit.rider_id, clock, settings.rider_offline_seconds)
+        if point != hit.point:
+            raise RiderMoved
         now = await repository.wall_time(session)
         order.dispatch_attempts += 1
         order.next_dispatch_at = None
@@ -90,23 +94,34 @@ async def dispatch(
         return True
 
     # A lost window proposal falls back to the ordinary search and lock checks.
-    if candidate and candidate.metres <= radius and not settings.batching_enabled:
-        if await db.transaction(partial(try_offer, hit=candidate)):
-            return
     limit = 50
-    while True:
+    retries = 3
+    while retries:
+        if candidate and candidate.metres <= radius and not settings.batching_enabled:
+            try:
+                if await db.transaction(partial(try_offer, hit=candidate)):
+                    return
+            except RiderMoved:
+                pass
+        candidate = None
         ranked, more = await routing.ranked(
             db, redis, snapshot, clock.now(), settings, radius, limit
         )
         if ranked:
-            partner = None
-            if settings.batching_enabled:
-                partner = await routing.prefer(db, redis, snapshot, ranked, clock.now(), settings)
-            for i, hit in enumerate(ranked):
-                if await db.transaction(
-                    partial(try_offer, hit=hit, partner=partner if i == 0 else None)
-                ):
-                    return
+            partner = (
+                await routing.partner_for(db, snapshot, ranked[0], settings)
+                if settings.batching_enabled
+                else None
+            )
+            try:
+                for i, hit in enumerate(ranked):
+                    if await db.transaction(
+                        partial(try_offer, hit=hit, partner=partner if i == 0 else None)
+                    ):
+                        return
+            except RiderMoved:
+                retries -= 1
+                continue
         if not more:
             break
         limit *= 2

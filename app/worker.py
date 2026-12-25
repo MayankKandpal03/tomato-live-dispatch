@@ -14,7 +14,7 @@ from app.core.redis import redis_client
 from app.modules.dispatch import queue
 from app.modules.orders.service import cleanup
 from app.modules.payments.service import settle_refunds
-from app.modules.riders.jobs import expire_riders
+from app.modules.riders.jobs import expire_riders, reoffer_offline
 from app.modules.support.jobs import scan
 from app.modules.tracking.hub import relay
 
@@ -44,6 +44,7 @@ async def run_worker(
 
         jobs.create_task(periodic(stop, 0.01, consume))
         jobs.create_task(periodic(stop, 1, lambda: queue.expire(db, redis)))
+        jobs.create_task(periodic(stop, 1, lambda: reoffer_offline(db, redis, clock, settings)))
         jobs.create_task(periodic(stop, 1, lambda: queue.reconcile(db, redis, clock)))
         jobs.create_task(periodic(stop, 0.3, lambda: relay(db, redis, clock)))
         jobs.create_task(periodic(stop, 60, lambda: scan(db, redis, settings, clock.now())))
@@ -51,7 +52,7 @@ async def run_worker(
         jobs.create_task(periodic(stop, 1, lambda: settle_refunds(db, clock.now())))
         jobs.create_task(
             periodic(
-                stop, 5, lambda: expire_riders(db, redis, clock, settings.rider_offline_seconds)
+                stop, 1, lambda: expire_riders(db, redis, clock, settings.rider_offline_seconds)
             )
         )
 

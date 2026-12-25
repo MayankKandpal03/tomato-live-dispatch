@@ -65,6 +65,16 @@ async def offered_radius(db: AsyncSession, offer: Offer, normal: float) -> float
     return max(normal, 8000) if data and data.get("zone") == "surge" else normal
 
 
+# ADDED: Query only reservations, including ones missed after an interrupted sign-off.
+async def reservations(db: AsyncSession, rider: UUID | None) -> list[tuple[UUID, UUID, UUID]]:
+    query = select(Offer.order_id, Offer.id, Offer.rider_id).where(
+        Offer.status == OfferStatus.PENDING
+    )
+    if rider is not None:
+        query = query.where(Offer.rider_id == rider)
+    return [(order, offer, owner) for order, offer, owner in await db.execute(query)]
+
+
 async def expired(db: AsyncSession) -> list[tuple[UUID, UUID]]:
     rows = await db.execute(
         select(Offer.order_id, Offer.id)

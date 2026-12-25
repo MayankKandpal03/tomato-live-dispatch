@@ -50,7 +50,7 @@ async def test_late_ping_silence_and_return(state, clock, cohort, ping):
     clock.advance(59)
     await ping(second, 28.62, 77.2)
     hits = await location_store.nearby(state.redis, origin, 5000, 1, clock.now(), 60)
-    assert hits[0].rider_id == uid and hits[0].metres < 1
+    assert str(hits[0].rider_id) == second["id"]  # stale GPS despite a later heartbeat
     clock.advance(1)
     hits = await location_store.nearby(state.redis, origin, 5000, 1, clock.now(), 60)
     assert str(hits[0].rider_id) == second["id"]
@@ -81,3 +81,12 @@ async def test_nearby_cannot_combine_old_coordinates_and_a_new_ping(
         state.redis, Point(lat=28.61, lng=77.2), 5000, 50, clock.now(), 60
     )
     assert [str(hit.rider_id) for hit in hits] == [close["id"]]
+
+
+async def test_future_clock_cannot_freeze_dispatch(state, clock, cohort, ping):
+    rider = cohort["riders"][0]
+    await ping(rider, ts=int(clock.now().timestamp()) + 3600)
+    clock.advance(1)
+    await ping(rider, 28.72, ts=int(clock.now().timestamp()))
+    sample = await location_store.position(state.redis, UUID(rider["id"]), clock.now(), 60)
+    assert sample.point.lat == 28.72

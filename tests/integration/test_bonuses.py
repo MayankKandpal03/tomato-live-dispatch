@@ -141,7 +141,7 @@ async def test_batched_delivery_and_reviews(client, state, cohort, ready_order, 
         return "/api/orders/" + item["id"]
 
     a = await assign()
-    await ping(second)
+    await ping(second, 28.611)
     b = await assign()
 
     async def read(path):
@@ -217,7 +217,7 @@ async def test_batch_rider_moves_away(client, state, cohort, ready_order, assign
     await ping(rider, 28.6107)
     first = await ready_order()
     await assign(first, rider)
-    await ping(other)
+    await ping(other, 28.611)
     for lat in (28.615, 28.70):
         second = await ready_order()
         url = await assign(second, rider, accept=False)

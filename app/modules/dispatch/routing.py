@@ -102,9 +102,7 @@ async def comparison(
         while True:
             candidates, more = await ranked(db, redis, order, now, settings, radius, limit)
             if candidates:
-                return (
-                    sample if metres <= candidates[0].metres + settings.batch_max_extra_m else None
-                )
+                return sample if metres <= distance_m(candidates[0].point, pickup(order)) else None
             if not more:
                 return sample
             limit *= 2
@@ -112,21 +110,12 @@ async def comparison(
         return None
 
 
-async def prefer(
-    db: Database, redis: Redis, order: Order, hits: list[Nearby], now: datetime, settings: Settings
-) -> UUID | None:
-    ids = [
-        hit.rider_id for hit in hits if hit.metres <= hits[0].metres + settings.batch_max_extra_m
-    ]
-    orders = await db.transaction(lambda s: repository.partners(s, ids))
-    for i, hit in enumerate(hits):
-        if hit.rider_id not in orders:
-            continue
-        partner = orders[hit.rider_id]
-        sample = await position(redis, hit.rider_id, now, settings.rider_offline_seconds)
-        if sample and sample.seen_at and route(partner, order, sample.point, settings) is not None:
-            hits.insert(0, hits.pop(i))
-            return partner.id
+# FIXED: Pair only the nearest eligible rider, never skip someone closer.
+async def partner_for(db: Database, order: Order, hit: Nearby, settings: Settings) -> UUID | None:
+    orders = await db.transaction(lambda s: repository.partners(s, [hit.rider_id]))
+    partner = orders.get(hit.rider_id)
+    if partner and route(partner, order, hit.point, settings) is not None:
+        return partner.id
     return None
 
 

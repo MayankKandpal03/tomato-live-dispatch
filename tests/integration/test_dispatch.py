@@ -116,7 +116,10 @@ async def test_queue_timeout_and_next_rider(client, cohort, state, ping, ready_o
 
 
 # FIXED: Time spent waiting for the order lock counts against the last ping.
-async def test_offline_while_waiting(client, state, clock, cohort, ready_order, ping, monkeypatch):
+@pytest.mark.parametrize("moved", [False, True])
+async def test_offline_while_waiting(
+    moved, client, state, clock, cohort, ready_order, ping, monkeypatch
+):
     from app.modules.dispatch import repository
     from app.modules.orders.models import Order
     from app.modules.riders.location_store import sweep
@@ -140,7 +143,10 @@ async def test_offline_while_waiting(client, state, clock, cohort, ready_order, 
         task = asyncio.create_task(dispatch(state.db, state.redis, clock, state.settings, order, 0))
         await asyncio.wait_for(selected.wait(), 2)
         clock.advance(2)
-        assert UUID(rider["id"]) in await sweep(state.redis, clock.now(), 60)
+        if moved:
+            await ping(rider, 28.72)
+        else:
+            assert UUID(rider["id"]) in await sweep(state.redis, clock.now(), 60)
     await task
     assert not await offers(client, rider)
     assert (await offers(client, other))[0]["order_id"] == str(order)
@@ -172,3 +178,47 @@ async def test_no_rider_incident_resets_after_offer(
     await attempt(6)
     await attempt(7)
     assert (await state.db.transaction(lambda s: timeline(s, uid))).count("NO_RIDER_AVAILABLE") == 2
+
+
+@pytest.mark.parametrize("reason", ["signoff", "silence", "accept"])
+async def test_reoffer_before_timeout(
+    reason, state, client, clock, cohort, ping, ready_order, assign
+):
+    from app.modules.riders.jobs import reoffer_offline
+
+    first, second, _ = cohort["riders"]
+    await ping(first)
+    clock.advance(50)
+    await ping(second, 28.62)
+    order = await ready_order()
+    accept = await assign(order, first, accept=False)
+    if reason == "signoff":
+        url = f"/api/riders/{first['id']}/offline"
+        assert (await client.post(url, headers=bearer(second))).status_code == 403
+        assert (await client.post(url, headers=bearer(first))).json() == {"online": False}
+    else:
+        clock.advance(10)
+        if reason == "silence":
+            await asyncio.gather(
+                *(reoffer_offline(state.db, state.redis, clock, state.settings) for _ in range(2))
+            )
+    assert (await client.post(accept, headers=bearer(first))).status_code == 409
+    assert not await offers(client, first)
+    await dispatch(state.db, state.redis, clock, state.settings, UUID(order["id"]), 1)
+    assert (await offers(client, second))[0]["order_id"] == order["id"]
+    assert (await state.db.transaction(invariants))["violations"] == 0
+
+
+async def test_batch_never_bypasses_closer_rider(state, client, cohort, ping, ready_order, assign):
+    state.settings.batching_enabled = True
+    first, second, _ = cohort["riders"]
+    await ping(first, 28.6107)
+    first_order = await ready_order()
+    replay = await assign(first_order, first)
+    await ping(second)
+    await assign(await ready_order(), second)
+    await client.post(f"/api/riders/{first['id']}/offline", headers=bearer(first))
+    assert (await client.post(replay, headers=bearer(first))).json()["order_id"] == first_order[
+        "id"
+    ]
+    assert (await state.db.transaction(invariants))["violations"] == 0

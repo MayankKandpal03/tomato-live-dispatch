@@ -47,7 +47,7 @@ class Database:
             return heads == (head,)
 
     async def transaction[T](self, work: Callable[[AsyncSession], Awaitable[T]]) -> T:
-        """Run database work only. Publish or call other services after this returns."""
+        """Publish after commit. Dispatch may make one bounded read to recheck presence."""
         for attempt in range(4):
             try:
                 async with self.sessions.begin() as session:

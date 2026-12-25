@@ -23,8 +23,14 @@ class Position(BaseModel):
     observed_at: datetime
     seen_at: datetime | None
 
+    def fresh(self, now: datetime, seconds: int) -> bool:
+        return (
+            self.seen_at is not None
+            and (now - min(self.seen_at, self.observed_at)).total_seconds() < seconds
+        )
+
 
 class Nearby(BaseModel):
     rider_id: UUID
     metres: float
-    expires_at: datetime
+    point: Point
