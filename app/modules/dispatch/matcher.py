@@ -23,17 +23,16 @@ async def dispatch(
     settings: Settings,
     uid: UUID,
     attempt: int,
-    proposal: Nearby | None = None,
+    proposal: routing.Proposal | None = None,
 ) -> None:
     snapshot = await db.transaction(lambda s: orders.get(s, uid))
     if not snapshot or not available(snapshot) or snapshot.dispatch_attempts != attempt:
         return
 
-    level = (
-        await routing.zone(db, redis, snapshot, clock.now(), settings)
-        if settings.surge_enabled
-        else "normal"
-    )
+    # FIXED: The first reservation changes demand for the next window, not this one.
+    candidate, level = proposal or (None, "normal")
+    if not proposal and settings.surge_enabled:
+        level = await routing.zone(db, redis, snapshot, clock.now(), settings)
     radius = settings.dispatch_radius_km * 1000
     if level == "surge":
         radius = max(radius, 8000)
@@ -90,8 +89,8 @@ async def dispatch(
         return True
 
     # A lost window proposal falls back to the ordinary search and lock checks.
-    if proposal and proposal.metres <= radius and not settings.batching_enabled:
-        if await db.transaction(partial(try_offer, hit=proposal)):
+    if candidate and candidate.metres <= radius and not settings.batching_enabled:
+        if await db.transaction(partial(try_offer, hit=candidate)):
             return
     limit = 50
     while True:

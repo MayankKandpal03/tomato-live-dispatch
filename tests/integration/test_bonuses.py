@@ -1,6 +1,6 @@
 # ADDED: Independent feature flags share the ordinary dispatch and delivery flow.
 import asyncio
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from conftest import bearer
 
@@ -242,8 +242,6 @@ async def test_zone_counts_same_area(client, state, cohort, place, pay, ping, cl
 
 
 async def test_surge_waits_for_closer_order(client, state, cohort, ready_order, ping, monkeypatch):
-    from uuid import uuid4
-
     from app.modules.dispatch import queue
     from app.modules.orders.models import Order
 
@@ -270,6 +268,31 @@ async def test_surge_waits_for_closer_order(client, state, cohort, ready_order, 
     await task
     result = await client.get("/api/riders/" + rider["id"] + "/offers", headers=bearer(rider))
     assert [o["order_id"] for o in result.json()["offers"]] == [orders[2]["id"], orders[1]["id"]]
+    await state.redis.delete(queue.STREAM)
+
+
+# ADDED: One reservation must not shrink the radius of its own matching window.
+async def test_surge_keeps_both_slots(client, state, cohort, ready_order, ping, monkeypatch):
+    from app.modules.dispatch import queue
+    from app.modules.orders.models import Order
+
+    monkeypatch.setattr(queue, "STREAM", "test:" + str(uuid4()))
+    state.settings.surge_enabled = state.settings.batching_enabled = True
+    state.settings.worker_concurrency = 2
+    rider = cohort["riders"][0]
+    await ping(rider, 26.665, 77.2)
+    ids = {UUID((await ready_order())["id"]) for _ in range(2)}
+    async with state.db.sessions.begin() as session:
+        for uid in ids:
+            row = await session.get(Order, uid)
+            row.pickup_lat = 26.61
+    await state.redis.xgroup_create(queue.STREAM, queue.GROUP, id="0", mkstream=True)
+    for uid in ids:
+        await queue.enqueue(state.redis, uid, 0)
+    await queue.consume(state.db, state.redis, state.clock, state.settings)
+    result = await client.get("/api/riders/" + rider["id"] + "/offers", headers=bearer(rider))
+    assert {UUID(o["order_id"]) for o in result.json()["offers"]} == ids
+    assert (await state.db.transaction(invariants))["violations"] == 0
     await state.redis.delete(queue.STREAM)
 
 

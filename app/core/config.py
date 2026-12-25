@@ -69,7 +69,7 @@ class Settings(BaseSettings):
 
     rate_limit_enabled: bool = True
     surge_enabled: bool = False
-    surge_window_seconds: float = Field(default=2.0, gt=0, le=2)
+    surge_window_seconds: float = Field(default=1.0, gt=0, le=2)
     batching_enabled: bool = False
     batch_max_extra_m: PositiveInt = 200
     run_worker_in_api: bool = False

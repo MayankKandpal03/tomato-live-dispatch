@@ -163,10 +163,13 @@ async def zones(redis: Redis) -> list[dict[str, object]]:
     return [json.loads(value) for value in await redis.mget(keys) if value] if keys else []
 
 
-# FIXED: Allocate shared slots across all zones, oldest waiting band first.
+# FIXED: Preserve each match's zone until the whole window has been offered.
+type Proposal = tuple[Nearby, str]
+
+
 async def match_window(
     db: Database, redis: Redis, settings: Settings, now: datetime, orders: list[Order]
-) -> dict[UUID, Nearby]:
+) -> dict[UUID, Proposal]:
     pairs = []
     for order in orders:
         if not order.ready_at:
@@ -188,12 +191,12 @@ async def match_window(
         for h in hits:
             if h.rider_id in loads:
                 load, slots = loads[h.rider_id]
-                pairs.append((band, h.metres, load, h.rider_id, order.id, slots, h))
+                pairs.append((band, h.metres, load, h.rider_id, order.id, slots, (h, level)))
     used: Counter[UUID] = Counter()
-    selected: dict[UUID, Nearby] = {}
-    for _, _, _, rider, uid, slots, hit in sorted(pairs):
+    selected: dict[UUID, Proposal] = {}
+    for _, _, _, rider, uid, slots, proposal in sorted(pairs):
         if uid not in selected and used[rider] < slots:
-            selected[uid] = hit
+            selected[uid] = proposal
             used[rider] += 1
     # Commit proposals in greedy order. The matcher rechecks actual slots after every write.
     return selected

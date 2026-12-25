@@ -16,7 +16,6 @@ from app.modules.dispatch.matcher import dispatch
 from app.modules.dispatch.models import OfferStatus
 from app.modules.orders import repository as orders
 from app.modules.orders.models import Order
-from app.modules.riders.schemas import Nearby
 
 STREAM = "stream:dispatch"
 GROUP = "dispatchers"
@@ -51,7 +50,7 @@ type Message = tuple[bytes, dict[bytes, bytes]]
 
 async def window(
     db: Database, redis: Redis, clock: Clock, settings: Settings, messages: list[Message]
-) -> dict[UUID, Nearby]:
+) -> dict[UUID, routing.Proposal]:
     ready: dict[UUID, Order] = {}
 
     async def inspect(rows: list[Message]) -> None:
@@ -94,7 +93,7 @@ async def window(
 
 
 async def consume(db: Database, redis: Redis, clock: Clock, settings: Settings) -> None:
-    proposals: dict[UUID, Nearby] = {}
+    proposals: dict[UUID, routing.Proposal] = {}
 
     async def process(message: bytes, fields: dict[bytes, bytes]) -> None:
         try:
