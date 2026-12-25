@@ -1,0 +1,28 @@
+# ADDED: Only the HTTPS gateway is public. The frontend lives in its own repository.
+services:
+  web:
+    build: ${FRONTEND_PATH:-../Tomato Frontend}
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?Set the public DNS name for HTTPS}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - certificates:/data
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+  api:
+    restart: unless-stopped
+    ports: !reset []
+  worker:
+    restart: unless-stopped
+  redis:
+    restart: unless-stopped
+    ports: !reset []
+  postgres:
+    restart: unless-stopped
+    ports: !reset []
+volumes:
+  certificates:

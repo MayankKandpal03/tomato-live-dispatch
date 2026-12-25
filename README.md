@@ -4,7 +4,7 @@
 
 Tomato Live is a food delivery backend for a single city. The goal is to find a nearby rider when food is ready, prevent double assignment and show customers a live ETA.
 
-**Available locally** · FastAPI serves orders, payments, rider dispatch, support, live tracking, a map and interactive API docs. The [grading setup](#grading-setup) has been tested locally. A public host is still pending.
+**Available locally** · FastAPI serves orders, payments, rider dispatch, support, live tracking and interactive API docs. The [grading setup](#grading-setup) has been tested locally. A public host is still pending.
 
 ## Quick start
 
@@ -17,7 +17,7 @@ docker compose up -d --build --wait
 bash scripts/check_release.sh http://localhost:8000 --probes-only
 ```
 
-Open [Tomato Live](http://localhost:8000/) for the role-based app or the [standalone map](http://localhost:8000/demo/) for read-only tracking. See the [local demo instructions](#interactive-delivery-demo) to try a full mock delivery.
+The [Tomato frontend](https://github.com/MayankKandpal03/tomato-frontend) now runs separately. Use its Vite server for local development or the [combined deployment](#combined-deployment) for a single HTTPS origin. See the [interactive demo](#interactive-delivery-demo) to try a full mock delivery.
 
 Open [Swagger UI](http://localhost:8000/docs) or download [OpenAPI](http://localhost:8000/openapi.json). [Health](http://localhost:8000/health) checks the process. [Readiness](http://localhost:8000/ready) checks the PostgreSQL migration revision, Redis and a dispatch heartbeat renewed after successful polls with a 12-second expiry. [Metrics](http://localhost:8000/metrics) exposes Prometheus counters for offer outcomes and support selection, active streams, latency histograms and Redis queue depth, pending messages and lag. Offer metrics reflect events observed by each gateway. Use the admin audit for authoritative counts.
 
@@ -57,7 +57,7 @@ uv run pytest -q
 uv run pytest -q -m release tests/integration/test_release.py
 ```
 
-Run `node --test tests/checkout.mjs` with Node 22.12+ to check checkout pagination, including closed pages. The default Python suite includes integration and race tests. It excludes `release` and external `live` checks. The release test builds a separate Compose project, verifies the non-root API process, restarts it, checks the migration head, stops the worker until readiness fails and checks recovery.
+Browser tests for checkout and tracking live in the frontend repository. The default Python suite includes integration and race tests. It excludes `release` and external `live` checks. The release test builds a separate Compose project, verifies the non-root API process, restarts it, checks the migration head, stops the worker until readiness fails and checks recovery.
 
 ### Grading setup
 
@@ -70,6 +70,25 @@ bash scripts/check_release.sh "$PUBLIC_URL"
 ```
 
 The default check writes one synthetic delivery. It verifies the four public pages, actor and offer fields, order replay, payment gating, signed payment, forgery and replay rejection, rider assignment, support facts, an SSE snapshot with ETA and final delivery. It needs no admin token. Use `--probes-only` for a read-only check of health, readiness, OpenAPI and Swagger. To test all three bonuses, export `BATCHING_ENABLED=true SURGE_ENABLED=true` before starting Compose and append `--check-bonuses` to the release check. CI exercises this path with a temporary key.
+
+## Combined deployment
+
+On an always-on Docker host, clone the frontend beside this checkout as `Tomato Frontend` or set `FRONTEND_PATH` to its absolute path. Point a DNS name at the host, allow inbound TCP 80 and 443, and set `SITE_ADDRESS` to the DNS name without a protocol. Start with a private environment and fresh volumes. Set `POSTGRES_PASSWORD` to a random hex string and supply independent private `JWT_SECRET` and `WEBHOOK_SECRET` values. The site overlay removes host bindings for the API and data services. Caddy serves the built frontend, passes through the API, Swagger, streaming and probes, and persists certificates.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.site.yml up -d --build --wait
+bash scripts/check_release.sh "https://$SITE_ADDRESS" --probes-only
+```
+
+On a separate evaluation host, export `EVAL_WEBHOOK_SECRET` from the brief and run the following instead. Never use evaluation credentials with real orders.
+
+```bash
+export BATCHING_ENABLED=true SURGE_ENABLED=true
+docker compose -f docker-compose.yml -f docker-compose.eval.yml -f docker-compose.site.yml up -d --build --wait
+bash scripts/check_release.sh "https://$SITE_ADDRESS" --check-bonuses
+```
+
+Append `--require-live-ai` to a delivery check to require provider-selected tools for both support intents. A cached provider selection can pass. Use the separate [live provider test](#support) to prove an uncached request. The public origin and live provider require host configuration. The local release test uses loopback.
 
 ## How dispatch works
 
@@ -87,11 +106,11 @@ Send `GET /api/orders/{order_id}/track` with `Authorization: Bearer <access_toke
 |---|---|
 | `snapshot` | Initialize the order, position if available, and ETA. |
 | `status` | Update the order state. |
-| `location` | Update the rider marker, age of the position and ETA in seconds. |
+| `location` | Update position, freshness and ETA. This event also carries ETA changes between pings. |
 | `end` | Clear the position and close the stream after delivery or cancellation. |
 | `error` | On expired credentials, authenticate again before reconnecting. |
 
-A reconnect starts with a fresh snapshot. Heartbeat comments are connection checks. Ignore stale sequence numbers within a connection.
+A reconnect starts with a fresh snapshot. Use the Authorization header only. URL tokens are rejected. Heartbeat comments are connection checks. Ignore stale sequence numbers within a connection.
 
 ### Socket.IO
 
@@ -123,7 +142,9 @@ A status change on someone else's order returns 403 without revealing the curren
 
 ## Rider presence
 
-Send the rider bearer to `POST /api/riders/{id}/location` every five seconds with `{"lat":28.61,"lng":77.2,"ts":1798000000}`. Device seconds are optional. Older samples refresh presence without overwriting newer coordinates. Dispatch reads nearby positions and presence in one Redis operation and excludes riders after 60 seconds of silence. A fresh ping brings them back.
+Send the rider bearer to `POST /api/riders/{id}/location` every five seconds with `{"lat":28.61,"lng":77.2,"ts":1798000000}`. Device seconds are optional. Future timestamps are replaced by server receipt time. Older samples refresh presence without overwriting newer coordinates. Dispatch requires both a heartbeat and a usable GPS fix within 60 seconds. After acquiring the reservation locks, dispatch checks that the selected rider is still at the ranked location. If the rider moved, it rolls back and ranks again.
+
+Send an authenticated `POST /api/riders/{id}/offline` with no body to end a shift. It removes the rider from search, releases pending reservations and wakes dispatch immediately. A worker also checks pending offers every second for silent riders and missed sign-offs. Accept checks freshness under lock, even before that worker runs. Already assigned deliveries stay assigned and ops receives a RIDER_OFFLINE event. A fresh ping restores availability.
 
 ## Dispatch and race checks
 
@@ -139,7 +160,7 @@ Local `pytest -q tests/integration/test_dispatch.py` exercised 40 dispatch attem
 
 ## Live tracking and map
 
-Open [the map](http://127.0.0.1:8000/demo/) with an order ID and the owning customer's JWT. Leaflet tiles need internet access. The demo keeps credentials in memory.
+Sign in to the [frontend](https://github.com/MayankKandpal03/tomato-frontend) with the owning account or a bearer token, then select an order or enter its ID. Leaflet tiles need internet access. Tokens stay in memory.
 
 - Send a bearer to `GET /api/orders/{id}/track` for SSE. Read `snapshot`, `status`, `location` and `end` events. Each carries current order information. ETA is in seconds. Reconnect for a fresh snapshot. A terminal order has no live coordinates.
 - Connect Socket.IO at `/socket.io` using `{auth:{token},transports:["websocket"]}`. Emit `order:subscribe` with `{order_id}` and check the `{ok}` acknowledgement. Listen for the same event names prefixed with `order:`. Emit `order:unsubscribe` with the same ID. Riders can send `rider:location` and listen for `offer:new` and `offer:expired`. The offers endpoint remains authoritative.
@@ -181,40 +202,42 @@ Use `--fast` to accept promptly. Normal mode ignores about 10% of offers and att
 
 ### Local results
 
-Measured locally with 100 moving riders per run. Both 300-order runs used the Compose grading setup with separate API and worker containers. The 200-order run used host API and worker processes with Docker data services. The acceptance column includes polling and simulated rider delay.
+Measured locally with 100 moving riders, separate Compose API and worker processes and capacity two. The bonus run went through the local frontend proxy. Counts use server timestamps from first creation through 120 seconds. All runs completed 20 tracking streams and reported zero invariant violations.
 
-| Profile | Delivered | Receipt span | First create to last delivery | READY to offer p50 / p95 | Offer to acceptance p50 / p95 | Completed SSE streams | Violations |
+| Profile | Created by 120 s | Offered | Assigned | Delivered | Final delivered | Last delivery | First offer p50 / p95 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Prompt acceptance | 300/300 | 87.502 s | 108.076 s | 158 / 433 ms | 3.024 / 8.010 s | 20/20 | 0 |
-| Standard | 300/300 | 120.375 s | 197.436 s | 161 / 387 ms | 11.844 / 21.282 s | 20/20 | 0 |
-| Bonus | 200/200 | 43.270 s | 60.580 s | 735 / 6209 ms | 2.926 / 8.601 s | 20/20 | 0 |
+| Prompt acceptance, 85 s input | 300 | 300 | 300 | 300 | 300 | 92.112 s | 103 / 204 ms |
+| Standard, 120 s input | 300 | 294 | 250 | 224 | 300 | 194.357 s | 189 / 431 ms |
+| Bonus, 40 s input | 200 | 200 | 200 | 200 | 200 | 44.861 s | 248 / 407 ms |
 
-The prompt-acceptance run delivered all 300 orders inside two minutes. The standard run included 38 ignored offers and 19 late accepts. All 57 expired, all 19 late accepts were rejected and every order reached a new rider when required. The API also collapsed 15 duplicate creates and rejected 6 forged payments and 15 webhook replays. PostgreSQL recorded at most two occupied slots per rider, no double assignment and no acceptance at or after the 30-second deadline.
-
-An earlier 85-second run with host API and worker processes stopped on HTTP 503 after 268 creates. The same schedule completed in Compose. An earlier standard run stopped at 299 deliveries after repeated expiries. The simulator now seeds offer responses by order and keeps the same 90-second drain limit. These timings describe the local runs. Public-host performance remains unverified.
+The standard run spanned 119.506 s between the first and last create. Riders ignored 38 offers and attempted 19 late accepts. All 57 offers expired and all late accepts were rejected. The run replayed 15 creates, rejected six forged payments and rejected 15 webhook replays. The final delivery count includes drain time. Public-host performance remains unverified.
 
 ## Optional matching and reviews
 
 - `RATE_LIMIT_ENABLED=true` uses per-user Redis buckets and returns 429 with retry information. Payment callbacks are exempt.
 - `SURGE_ENABLED=true` counts waiting pickups and free slots within the same geographic radius. At a ratio of 1.5 it widens the search to 8 km and groups up to `WORKER_CONCURRENCY` jobs for at most `SURGE_WINDOW_SECONDS` (default 1, maximum 2). Each match keeps its zone for that window. Older two-second waiting bands take priority. Matching shares capacity across zones and ranks pairs by distance, load and ID. View recent zones at `GET /api/admin/surge`. Prices and the acceptance deadline stay fixed.
-- `BATCHING_ENABLED=true` can pair a second order before pickup. Pickups must be within 300 m, drops within 1.5 km, projected detour at most six minutes and rider distance within 200 m of the closest eligible rider. Acceptance rechecks the current distance against the radius recorded when the offer was made. Collect both orders in pickup order before delivering the first drop. Early stops return `409 ROUTE_OUT_OF_ORDER`. The stream reports `batched` and `stops_before_you`.
+- `BATCHING_ENABLED=true` can pair a second order before pickup. Pickups must be within 300 m, drops within 1.5 km, projected detour at most six minutes and the proposed rider must be the closest eligible rider. Acceptance rechecks the current distance against the radius recorded when the offer was made. Collect both orders in pickup order before delivering the first drop. Early stops return `409 ROUTE_OUT_OF_ORDER`. The stream reports `batched` and `stops_before_you`.
 - After delivery the customer may `POST /api/orders/{id}/reviews` once per party with `{"kind":"rider","stars":5,"comment":"On time"}` or kind `restaurant`. GET the same path for permitted feedback. Aggregate scores are available at `/api/restaurants/{id}/rating` and `/api/riders/{id}/rating`.
 
-On the 200-order run, every random batch proposal needed re-dispatch. The controlled checks completed a shared two-order route, rejected the second pickup before the first and returned 429 on the eleventh support request. With two waiting pickups, the worker offered a job to a rider 6.117 km away. The rider accepted and delivered it. Run `uv run pytest -q tests/integration/test_bonuses.py` for the corresponding rule and queue checks.
+The 200-order run recorded 13 route changes. The controlled checks completed a shared two-order route, rejected the second pickup before the first and returned 429 on the eleventh support request. With two waiting pickups, the worker offered a job to a rider 6.117 km away. The rider accepted and delivered it. Run `uv run pytest -q tests/integration/test_bonuses.py` for the corresponding rule and queue checks.
 
 ## Interactive delivery demo
 
-Open [Tomato Live](http://127.0.0.1:8000/) to register or sign in as a customer, restaurant or rider. Admins use a privately seeded account. The app also accepts an evaluation token. Credentials stay in memory until sign-out or reload. Customers can load additional pages of restaurants without losing the selected shop. Customers enter items and prices directly, as in the API contract.
+Open [the client](http://127.0.0.1:5173/) after starting Vite to register or sign in as a customer, restaurant or rider. Admins use a privately seeded account. The app also accepts an evaluation token. Credentials stay in memory until sign-out or reload. Customers can load additional pages of restaurants without losing the selected shop. Customers enter items and prices directly, as in the API contract.
 
 For a disposable local walkthrough after setup, run
 
 ```bash
 EVAL_ENABLED=true DEMO_ENABLED=true docker compose up -d --build --wait
+git clone https://github.com/MayankKandpal03/tomato-frontend.git "../Tomato Frontend"  # first time only
+cd "../Tomato Frontend"
+npm ci
+npm run dev
 ```
 
 Choose **Try a demo delivery**. As the customer, create an order, review the quote and choose **Pay in demo**. Switch to Restaurant, accept and mark ready. Switch to Rider, accept the offer and pick up. Check the customer's live map, deliver as the rider, then rate both parties as the customer.
 
-The mock provider uses the same signed webhook and never moves money. The demo button and payment route require both flags. Keep `DEMO_ENABLED=false` for evaluation. The separate [tracking page](http://127.0.0.1:8000/demo/) is available independently.
+The mock provider uses the same signed webhook and never moves money. The demo button and payment route require both flags. Keep `DEMO_ENABLED=false` for evaluation. Tracking works without either flag.
 
 ## Contract checks
 
