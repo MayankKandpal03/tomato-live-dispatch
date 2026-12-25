@@ -33,7 +33,7 @@ Setup creates a private `.env` only if missing, starts the data services and mig
 Use [.env.example](.env.example) for the full settings list. The helper expects the local URL format it generates, with hexadecimal passwords. If you change a host port, update both corresponding URLs too. Keep credentials out of Git.
 
 <!-- UPDATED: Distinguish container settings from direct runs. -->
-Compose builds internal PostgreSQL and Redis URLs for the API and migration containers. It passes only the settings listed under `x-app.environment` in [docker-compose.yml](docker-compose.yml). Other application settings in `.env.example` apply when you run the app directly.
+Compose builds internal PostgreSQL and Redis URLs for the API, worker and migration containers. It passes only the settings listed under `x-app.environment` in [docker-compose.yml](docker-compose.yml). Other application settings in `.env.example` apply when you run the app directly.
 
 | Setting | Local use |
 |---|---|
@@ -121,6 +121,8 @@ Run the API and worker together with Compose. On a single-process host, use `RUN
 
 Local `pytest -q tests/integration/test_dispatch.py` exercised 40 dispatch attempts across five orders for a capacity-two rider, 50 parallel accepts of one offer, three expiry workers and a late accept. Two reservations, one assignment on replay, zero invariant violations.
 
+`uv run pytest -q tests/integration/test_dispatch_races.py` also exercises a lost wakeup, interrupted reservation, expiry during a lock wait and two sets of 200 competing transitions. In the 300-READY stress test, 40 dispatchers reserved 200 distinct orders across 100 riders with two slots each. The remaining 100 orders stayed queued. The database audit reported zero violations.
+
 ## Live tracking and map
 
 Open [the map](http://127.0.0.1:8000/demo/) with an order ID and the owning customer's JWT. Leaflet tiles need internet access. The demo keeps credentials in memory.
@@ -144,12 +146,30 @@ Use a disposable local instance with `EVAL_ENABLED=true`. Supply the same privat
 
 ```bash
 uv run python scripts/simulate.py --orders 200 --riders 100 --duration 120
+
+# Standard workload
+EVAL_ENABLED=true RATE_LIMIT_ENABLED=true SURGE_ENABLED=false BATCHING_ENABLED=false docker compose up -d --build --wait
 uv run python scripts/simulate.py --orders 300 --riders 100 --duration 120 --seed 7 --lat 28.77
+
+# Bonus workload
+EVAL_ENABLED=true RATE_LIMIT_ENABLED=true SURGE_ENABLED=true SURGE_WINDOW_SECONDS=1 BATCHING_ENABLED=true docker compose up -d --wait
+uv run python scripts/simulate.py --orders 200 --riders 100 --duration 40 --seed 7 --lat 28.20 --fast
 ```
 
-For a quick check, add `--fast` to accept promptly. Normal mode also ignores some offers, tries late acceptance and checks for webhook forgery and replay. Arrival duration excludes the final drain. The report uses server timestamps from the admin audit.
+For a quick check, add `--fast` to accept promptly. Normal mode also ignores some offers, tries late acceptance and checks for webhook forgery and replay. Arrival duration excludes the final 90-second drain limit. The report uses server timestamps from the admin audit.
 
-Local Compose run with 300 orders arriving over 120 seconds, 100 riders and a final drain. All 300 delivered, zero invariant violations, 47 offers expired and 15 late accepts were rejected. First-offer p50 was 35 ms and p95 was 109 ms. Acceptance p95 was 19.399 s. All 20 SSE streams ended normally after 122 events in total. The run also collapsed 15 duplicate creates, rejected six forged payments and checked 15 webhook replays. A separate three-order fast run checked three decreasing-distance ETA samples.
+### Local results
+
+Measured on [93fc58a](https://github.com/MayankKandpal03/tomato-live-dispatch/commit/93fc58a) with separate API and worker containers. The two profiles use different arrival rates and simulated response times. Acceptance includes rider polling and the scripted delay.
+
+| Profile | Paid, assigned and delivered | READY to first offer p50 / p95 | Offer to acceptance p50 / p95 | SSE streams ended | Invariant violations |
+|---|---:|---:|---:|---:|---:|
+| Standard | 300/300 | 51 / 130 ms | 11.791 / 19.697 s | 20/20 | 0 |
+| Bonus | 200/200 | 146 / 244 ms | 1.587 / 2.467 s | 20/20 | 0 |
+
+The standard run re-dispatched 53 expired offers and rejected 14 late accepts. The bonus run re-dispatched 21 changed routes. Across both runs the API collapsed 25 duplicate creates, rejected 10 forged webhooks and rejected 25 webhook replays. SSE delivered 124 and 189 events respectively. All 62 checks of ETA while approaching a stop passed.
+
+One additional standard run timed out at 298/300. Both outstanding orders received initial offers within 145 ms. After repeated 30-second expiries the worker kept offering them to other riders. The simulator stops polling when its drain limit expires. A fixed seed does not determine which simulated rider receives each offer.
 
 ## Optional matching and reviews
 
@@ -158,7 +178,7 @@ Local Compose run with 300 orders arriving over 120 seconds, 100 riders and a fi
 - `BATCHING_ENABLED=true` can pair a second order before pickup. Pickups must be within 300 m, drops within 1.5 km, projected detour at most six minutes and rider distance within 200 m of the closest eligible rider. Acceptance rechecks distance limits. Collect both orders in pickup order before delivering the first drop. Early stops return `409 ROUTE_OUT_OF_ORDER`. The stream reports `batched` and `stops_before_you`.
 - After delivery the customer may `POST /api/orders/{id}/reviews` once per party with `{"kind":"rider","stars":5,"comment":"On time"}` or kind `restaurant`. GET the same path for permitted feedback. Aggregate scores are available at `/api/restaurants/{id}/rating` and `/api/riders/{id}/rating`.
 
-All bonuses enabled locally with 100 riders and 200 orders arriving over 40 seconds in fast mode. All 200 delivered, 19 invalidated routes returned to dispatch, 20 streams finished, 33 approach samples passed and the audit found zero violations. First-offer p95 was 376 ms. The baseline and bonus runs used different arrival rates and rider response times.
+The 200-order run had enough supply to stay in the normal zone. The bonus run re-dispatched every proposed pair. A separate local API check completed a two-order route, rejected three early stops and returned 429 on the eleventh immediate support request. With two waiting pickups and one capacity-two rider 6.117 km away, the worker created both surge offers in 1.132 and 1.172 seconds, each with a 30-second deadline. Run `uv run pytest -q tests/integration/test_bonuses.py` for the corresponding rule and queue checks.
 
 ## Interactive delivery demo
 
