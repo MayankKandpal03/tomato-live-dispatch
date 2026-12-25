@@ -4,11 +4,7 @@ from uuid import uuid4
 from conftest import bearer
 
 
-async def test_web_entry_and_demo_disabled(client, cohort):
-    page = await client.get("/")
-    assert page.status_code == 200 and "/assets/app.js" in page.text
-    assert (await client.get("/assets/ride.svg")).status_code == 200
-    assert (await client.get("/demo/")).status_code == 200
+async def test_demo_disabled(client, cohort):
     endpoint = f"/api/demo/orders/{uuid4()}/pay"
     assert (await client.post(endpoint, headers=bearer(cohort["customers"][0]))).status_code == 404
 

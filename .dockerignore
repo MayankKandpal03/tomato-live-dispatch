@@ -5,12 +5,3 @@
 !alembic.ini
 !app/**/*.py
 !migrations/**/*.py
-
-!web/demo/index.html
-!web/demo/map.js
-!web/demo/map.css
-
-!web/client/index.html
-!web/client/*.css
-!web/client/*.js
-!web/client/*.svg

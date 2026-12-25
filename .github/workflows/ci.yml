@@ -31,9 +31,7 @@ jobs:
       - if: matrix.check == 'test' || matrix.check == 'build'
         run: bash scripts/setup_local.sh
       - if: matrix.check == 'test'
-        run: |
-          uv run pytest -q
-          node --test tests/checkout.mjs
+        run: uv run pytest -q
       - if: matrix.check == 'build'
         run: |
           export EVAL_WEBHOOK_SECRET="$(openssl rand -hex 24)"
