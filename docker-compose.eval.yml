@@ -1,0 +1,10 @@
+# Apply only to a disposable grader stack with its own volumes and JWT secret.
+services:
+  api:
+    environment: &evaluation
+      EVAL_ENABLED: "true"
+      DEMO_ENABLED: "false"
+      RATE_LIMIT_ENABLED: "true"
+      WEBHOOK_SECRET: ${EVAL_WEBHOOK_SECRET:?Supply the webhook key from the evaluation brief}
+  worker:
+    environment: *evaluation

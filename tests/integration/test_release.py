@@ -96,8 +96,18 @@ async def test_restart(release: Release) -> None:
     await release.restart("api")
     assert rev.endswith("(head)") and await release.revision() == rev
     assert await release.status("/ready") == 200
-    await release.compose("stop", "worker")
     address = await release.compose("port", "api", "8000")
+    # A perfectly healthy server with the actor hook disabled must fail grading.
+    result = await asyncio.to_thread(
+        subprocess.run,
+        ["bash", "scripts/check_release.sh", "http://" + address],
+        env={**release.env, "EVAL_WEBHOOK_SECRET": release.env["WEBHOOK_SECRET"]},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode != 0 and "/api/eval/actors returned HTTP 404" in result.stderr
+    await release.compose("stop", "worker")
     async with (
         httpx.AsyncClient(base_url="http://" + address, trust_env=False) as client,
         asyncio.timeout(18),

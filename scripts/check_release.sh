@@ -7,8 +7,8 @@ import sys
 from http.client import HTTPConnection, HTTPSConnection, HTTPException
 from urllib.parse import urlsplit
 
-if len(sys.argv) != 2:
-    raise SystemExit("Usage: bash scripts/check_release.sh URL")
+if sys.argv[2:] not in ([], ["--probes-only"], ["--check-bonuses"]) or len(sys.argv) < 2:
+    raise SystemExit("Usage: bash scripts/check_release.sh URL [--probes-only|--check-bonuses]")
 try:
     url = urlsplit(sys.argv[1])
     port = url.port
@@ -53,3 +53,10 @@ for path in ("/health", "/ready", "/openapi.json", "/docs"):
     finally:
         client.close()
 PY
+
+if [[ ${2:-} != --probes-only ]]; then
+    origin=$1
+    shift
+    export WEBHOOK_SECRET=${EVAL_WEBHOOK_SECRET:?Supply the webhook key from the evaluation brief}
+    uv run --locked python scripts/simulate.py --base-url "$origin" --check-release "$@"
+fi

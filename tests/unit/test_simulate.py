@@ -1,5 +1,16 @@
 # ADDED: A retry must not inflate first-offer or acceptance timing.
-from scripts.simulate import timing
+from unittest.mock import Mock
+
+from scripts.simulate import offer_delay, timing
+
+
+def test_offer_delay_keeps_ignore_and_late_boundaries():
+    rng = Mock()
+    rng.random.side_effect = [0.099, 0.10, 0.15]
+    rng.uniform.return_value = 8
+    assert offer_delay(rng, True) == 0.2
+    assert [offer_delay(rng, False) for _ in range(3)] == [None, 31, 8]
+    rng.uniform.assert_called_once_with(0, 20)
 
 
 def test_measure_first_offer_and_accepted_attempt():

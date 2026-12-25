@@ -4,7 +4,7 @@
 
 Tomato Live is a food delivery backend for a single city. The goal is to find a nearby rider when food is ready, prevent double assignment and show customers a live ETA.
 
-**Available locally** · FastAPI serves orders, payments, rider dispatch, support, live tracking, a map and interactive API docs. Deployment is deferred.
+**Available locally** · FastAPI serves orders, payments, rider dispatch, support, live tracking, a map and interactive API docs. The [grading setup](#grading-setup) has been tested locally. A public host is still pending.
 
 ## Quick start
 
@@ -14,12 +14,14 @@ From the repository root, use Bash, OpenSSL, uv, Python 3 and Docker with Compos
 uv sync --locked
 bash scripts/setup_local.sh
 docker compose up -d --build --wait
-bash scripts/check_release.sh http://localhost:8000
+bash scripts/check_release.sh http://localhost:8000 --probes-only
 ```
 
 Open [Tomato Live](http://localhost:8000/) for the role-based app or the [standalone map](http://localhost:8000/demo/) for read-only tracking. See the [local demo instructions](#interactive-delivery-demo) to try a full mock delivery.
 
 Open [Swagger UI](http://localhost:8000/docs) or download [OpenAPI](http://localhost:8000/openapi.json). [Health](http://localhost:8000/health) checks the process. [Readiness](http://localhost:8000/ready) checks the PostgreSQL migration revision, Redis and a dispatch heartbeat renewed after successful polls with a 12-second expiry. [Metrics](http://localhost:8000/metrics) exposes Prometheus counters for offer outcomes and support selection, active streams, latency histograms and Redis queue depth, pending messages and lag. Offer metrics reflect events observed by each gateway. Use the admin audit for authoritative counts.
+
+Failed dispatch attempts and idle polls with unacknowledged messages leave the heartbeat to expire. A recovered worker renews it after successful processing or a poll with no pending work.
 
 ```text
 localhost:8000 → Uvicorn / FastAPI → PostgreSQL 18
@@ -57,7 +59,17 @@ uv run pytest -q -m release tests/integration/test_release.py
 
 Run `node --test tests/checkout.mjs` with Node 22.12+ to check checkout pagination, including closed pages. The default Python suite includes integration and race tests. It excludes `release` and external `live` checks. The release test builds a separate Compose project, verifies the non-root API process, restarts it, checks the migration head, stops the worker until readiness fails and checks recovery.
 
-For a public release, keep the host awake and forward only HTTPS traffic to the loopback API. Disable proxy access logs (for nginx, set `access_log off;` in the server block). Uvicorn access logging is disabled in the image. Keep both data ports private. Run `bash scripts/check_release.sh "$PUBLIC_URL"` with the HTTPS origin. The check requires direct 200 responses with valid probe, schema and Swagger content.
+### Grading setup
+
+Use a disposable host with its own database, Redis instance and JWT key. Keep the host awake, expose only an HTTPS reverse proxy to the loopback API, disable proxy access logs and allow unbuffered SSE. Use the setup steps above on that host. The [evaluation override](docker-compose.eval.yml) enables the actor hook and rate limiting, disables demo payments and passes the grading key as `WEBHOOK_SECRET` to both the API and worker. Keep the key from the brief in the host's secret settings as `EVAL_WEBHOOK_SECRET`. Anyone with this key can sign mock payments.
+
+```bash
+# Export EVAL_WEBHOOK_SECRET and PUBLIC_URL in the host environment.
+docker compose -f docker-compose.yml -f docker-compose.eval.yml up -d --build --wait
+bash scripts/check_release.sh "$PUBLIC_URL"
+```
+
+The default check writes one synthetic delivery. It verifies the four public pages, actor and offer fields, order replay, payment gating, signed payment, forgery and replay rejection, rider assignment, support facts, an SSE snapshot with ETA and final delivery. It needs no admin token. Use `--probes-only` for a read-only check of health, readiness, OpenAPI and Swagger. To test all three bonuses, export `BATCHING_ENABLED=true SURGE_ENABLED=true` before starting Compose and append `--check-bonuses` to the release check. CI exercises this path with a temporary key.
 
 ## How dispatch works
 
@@ -103,13 +115,15 @@ Standard delivery costs ₹30 for the first 5 km. A 30-day Plus demo waives that
 
 Creation returns a frozen 201 receipt for 48 hours. Read the current state at `GET /api/orders/{id}`. Check `GET /api/orders/{id}/cancellation-policy` before posting `{"status":"CANCELLED"}` to `/api/orders/{id}/status`. Customers can cancel PLACED. The owning restaurant or admin can cancel until pickup. A separate worker expires unpaid orders after 15 minutes outside evaluation.
 
+A status change on someone else's order returns 403 without revealing the current stage. Participants attempting an illegal transition receive 409. Invalid stored text containing a NUL character and numeric inputs outside database limits return 422. Errors use the `error` object documented in OpenAPI with `code`, `message`, `details` and `request_id`.
+
 ## Mock payment
 
 `POST /api/payments/webhook` accepts `{"id":"evt_1","type":"payment.succeeded","data":{"order_id":"<uuid>","amount":36000}}`. Send `X-Signature: t=<unix seconds>,v1=<hex>`. Compute HMAC-SHA256 using WEBHOOK_SECRET over the timestamp, a dot and the original request bytes. Use the order's total in paise. Replays return 409 by default. Once paid, the owning restaurant can post ACCEPTED and then READY. Late and additional charges are refunded by the mock worker.
 
 ## Rider presence
 
-Send the rider bearer to `POST /api/riders/{id}/location` every five seconds with `{"lat":28.61,"lng":77.2,"ts":1798000000}`. Device seconds are optional. Older samples refresh presence without overwriting newer coordinates. Dispatch excludes riders after 60 seconds of silence. A fresh ping brings them back.
+Send the rider bearer to `POST /api/riders/{id}/location` every five seconds with `{"lat":28.61,"lng":77.2,"ts":1798000000}`. Device seconds are optional. Older samples refresh presence without overwriting newer coordinates. Dispatch reads nearby positions and presence in one Redis operation and excludes riders after 60 seconds of silence. A fresh ping brings them back.
 
 ## Dispatch and race checks
 
@@ -130,7 +144,9 @@ Open [the map](http://127.0.0.1:8000/demo/) with an order ID and the owning cust
 - Send a bearer to `GET /api/orders/{id}/track` for SSE. Read `snapshot`, `status`, `location` and `end` events. Each carries current order information. ETA is in seconds. Reconnect for a fresh snapshot. A terminal order has no live coordinates.
 - Connect Socket.IO at `/socket.io` using `{auth:{token},transports:["websocket"]}`. Emit `order:subscribe` with `{order_id}` and check the `{ok}` acknowledgement. Listen for the same event names prefixed with `order:`. Emit `order:unsubscribe` with the same ID. Riders can send `rider:location` and listen for `offer:new` and `offer:expired`. The offers endpoint remains authoritative.
 
-The worker relays committed updates. Pings publish a rider ID from Redis. Viewers share batched assignment checks and refresh after a missed notification. Connected viewers receive missed status transitions in order. Recovered stages omit the old position and ETA. Location updates may be combined. Current estimates use the same route and fresh position across order reads, support and tracking. `eta_at` is UTC. A position older than 30 seconds is `stale`. A rider silent for 60 seconds is `offline`.
+The worker relays committed updates. Redis channels include the database number, so test pings and offers stay separate from application traffic. Viewers share batched assignment checks and refresh after a missed notification. Connected viewers receive missed status transitions in order. Recovered stages omit the old position and ETA. Location updates may be combined. Current estimates use the accepted pickup sequence and fresh position across order reads, support and tracking. `eta_at` is UTC.
+
+A position older than 30 seconds is `stale`. A rider silent for 60 seconds is `offline`. If the position store cannot be read, an active assignment reports `stale: true`, `offline: null` and `rider: null`. Support cannot infer rider silence from a failed read.
 
 ## Support
 
@@ -151,12 +167,17 @@ uv run python scripts/simulate.py --orders 200 --riders 100 --duration 120
 EVAL_ENABLED=true RATE_LIMIT_ENABLED=true SURGE_ENABLED=false BATCHING_ENABLED=false docker compose up -d --build --wait
 uv run python scripts/simulate.py --orders 300 --riders 100 --duration 120 --seed 7 --lat 28.77
 
+# Prompt acceptance with time left for deliveries within two minutes
+uv run python scripts/simulate.py --orders 300 --riders 100 --duration 85 --seed 7 --lat 29.62 --fast
+
 # Bonus workload
 EVAL_ENABLED=true RATE_LIMIT_ENABLED=true SURGE_ENABLED=true SURGE_WINDOW_SECONDS=1 BATCHING_ENABLED=true docker compose up -d --wait
-uv run python scripts/simulate.py --orders 200 --riders 100 --duration 40 --seed 7 --lat 28.20 --fast
+uv run python scripts/simulate.py --orders 200 --riders 100 --duration 40 --seed 7 --lat 28.20 --fast --check-bonuses
 ```
 
-For a quick check, add `--fast` to accept promptly. Normal mode also ignores some offers, tries late acceptance and checks for webhook forgery and replay. Arrival duration excludes the final 90-second drain limit. The report uses server timestamps from the admin audit.
+Use `--fast` to accept promptly. Normal mode ignores about 10% of offers and attempts about 5% after the deadline. Each order has its own seeded sequence of responses, so the rider polling order cannot change these choices. Both modes verify payment forgery and replay rejection. The report measures `arrival_span_s` from the first and last server receipts. The requested arrival duration excludes the final 90-second drain limit.
+
+`--check-bonuses` requires successful controlled deliveries before the random workload starts. One rider must accept two orders before pickup, reject an early stop and complete both deliveries. A second rider 6.1 km away must receive a surge offer after demand increases. Eleven simultaneous support requests must produce ten successes and one rate limit. These extra orders are outside the workload totals.
 
 ### Local results
 
@@ -175,10 +196,10 @@ One additional standard run timed out at 298/300. Both outstanding orders receiv
 
 - `RATE_LIMIT_ENABLED=true` uses per-user Redis buckets and returns 429 with retry information. Payment callbacks are exempt.
 - `SURGE_ENABLED=true` counts waiting pickups and free slots within the same geographic radius. At a ratio of 1.5 it widens the search to 8 km and groups up to `WORKER_CONCURRENCY` jobs for at most `SURGE_WINDOW_SECONDS` (default 1, maximum 2). Each match keeps its zone for that window. Older two-second waiting bands take priority. Matching shares capacity across zones and ranks pairs by distance, load and ID. View recent zones at `GET /api/admin/surge`. Prices and the acceptance deadline stay fixed.
-- `BATCHING_ENABLED=true` can pair a second order before pickup. Pickups must be within 300 m, drops within 1.5 km, projected detour at most six minutes and rider distance within 200 m of the closest eligible rider. Acceptance rechecks distance limits. Collect both orders in pickup order before delivering the first drop. Early stops return `409 ROUTE_OUT_OF_ORDER`. The stream reports `batched` and `stops_before_you`.
+- `BATCHING_ENABLED=true` can pair a second order before pickup. Pickups must be within 300 m, drops within 1.5 km, projected detour at most six minutes and rider distance within 200 m of the closest eligible rider. Acceptance rechecks the current distance against the radius recorded when the offer was made. Collect both orders in pickup order before delivering the first drop. Early stops return `409 ROUTE_OUT_OF_ORDER`. The stream reports `batched` and `stops_before_you`.
 - After delivery the customer may `POST /api/orders/{id}/reviews` once per party with `{"kind":"rider","stars":5,"comment":"On time"}` or kind `restaurant`. GET the same path for permitted feedback. Aggregate scores are available at `/api/restaurants/{id}/rating` and `/api/riders/{id}/rating`.
 
-The 200-order run had enough supply to stay in the normal zone. The bonus run re-dispatched every proposed pair. A separate local API check completed a two-order route, rejected three early stops and returned 429 on the eleventh immediate support request. With two waiting pickups and one capacity-two rider 6.117 km away, the worker created both surge offers in 1.132 and 1.172 seconds, each with a 30-second deadline. Run `uv run pytest -q tests/integration/test_bonuses.py` for the corresponding rule and queue checks.
+On the 200-order run, every random batch proposal needed re-dispatch. The controlled checks completed a shared two-order route, rejected the second pickup before the first and returned 429 on the eleventh support request. With two waiting pickups, the worker offered a job to a rider 6.117 km away. The rider accepted and delivered it. Run `uv run pytest -q tests/integration/test_bonuses.py` for the corresponding rule and queue checks.
 
 ## Interactive delivery demo
 

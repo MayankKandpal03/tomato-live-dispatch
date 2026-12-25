@@ -36,7 +36,8 @@ jobs:
           node --test tests/checkout.mjs
       - if: matrix.check == 'build'
         run: |
-          docker compose config --quiet
-          docker compose up -d --build --wait
-          bash scripts/check_release.sh http://localhost:8000
+          export EVAL_WEBHOOK_SECRET="$(openssl rand -hex 24)"
+          export SURGE_ENABLED=true BATCHING_ENABLED=true
+          docker compose -f docker-compose.yml -f docker-compose.eval.yml up -d --build --wait
+          bash scripts/check_release.sh http://localhost:8000 --check-bonuses
           uv run pytest -q -m release tests/integration/test_release.py
