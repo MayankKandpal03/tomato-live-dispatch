@@ -164,7 +164,7 @@ async def zones(redis: Redis) -> list[dict[str, object]]:
 
 
 # FIXED: Preserve each match's zone until the whole window has been offered.
-type Proposal = tuple[Nearby, str]
+type Proposal = tuple[Nearby | None, str]
 
 
 async def match_window(

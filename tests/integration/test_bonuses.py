@@ -271,6 +271,26 @@ async def test_surge_waits_for_closer_order(client, state, cohort, ready_order, 
     await state.redis.delete(queue.STREAM)
 
 
+# ADDED: A normal pickup should pay for only one zone lookup.
+async def test_normal_zone_checked_once(state, cohort, ready_order, ping, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.modules.dispatch import queue, repository, routing
+
+    monkeypatch.setattr(queue, "STREAM", "test:" + str(uuid4()))
+    zone = AsyncMock(return_value="normal")
+    monkeypatch.setattr(routing, "zone", zone)
+    state.settings.surge_enabled = True
+    await ping(cohort["riders"][0])
+    await queue.consume(state.db, state.redis, state.clock, state.settings)
+    uid = UUID((await ready_order())["id"])
+    await queue.consume(state.db, state.redis, state.clock, state.settings)
+    zone.assert_awaited_once()
+    assert await state.db.transaction(lambda s: repository.pending(s, uid))
+    assert (await state.db.transaction(invariants))["violations"] == 0
+    await state.redis.delete(queue.STREAM)
+
+
 # ADDED: One reservation must not shrink the radius of its own matching window.
 async def test_surge_keeps_both_slots(client, state, cohort, ready_order, ping, monkeypatch):
     from app.modules.dispatch import queue

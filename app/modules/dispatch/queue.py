@@ -65,11 +65,15 @@ async def window(
                 ready[uid] = order
 
     await inspect(messages)
+    # FIXED: Reuse the pressure check when dispatch can start immediately.
+    levels: dict[UUID, routing.Proposal] = {}
     for order in ready.values():
-        if await routing.zone(db, redis, order, clock.now(), settings) == "surge":
+        level = await routing.zone(db, redis, order, clock.now(), settings)
+        if level == "surge":
             break
+        levels[order.id] = (None, level)
     else:
-        return {}
+        return levels
     deadline = asyncio.get_running_loop().time() + settings.surge_window_seconds
     start = len(messages)
     while len(messages) < settings.worker_concurrency:
