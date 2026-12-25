@@ -54,20 +54,17 @@ async def create(
 async def listing(
     request: Request,
     actor: CurrentUser,
-    db: DB,
     cursor: str | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> OrderPage:
     state = request.app.state
-    return await db.transaction(
-        lambda s: service.listing(s, actor, cursor, limit, state.clock.now(), state.settings)
-    )
+    return await service.listing(state, actor, cursor, limit)
 
 
 @router.get("/{order_id}")
 async def get_order(order_id: UUID, request: Request, actor: CurrentUser, db: DB) -> OrderView:
     order = await db.transaction(lambda s: service.find(s, order_id, actor))
-    return service.view(order, request.app.state.clock.now(), request.app.state.settings)
+    return (await service.current(request.app.state, order))[0]
 
 
 @router.get("/{order_id}/cancellation-policy")
@@ -83,4 +80,4 @@ async def transition(
     result = await service.transition(db, order_id, actor, data, state.clock, state.settings)
     if result.status == Status.READY:
         await enqueue(state.redis, order_id, 0)
-    return result
+    return (await service.current(state, result))[0]

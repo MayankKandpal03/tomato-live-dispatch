@@ -27,3 +27,4 @@ class Position(BaseModel):
 class Nearby(BaseModel):
     rider_id: UUID
     metres: float
+    expires_at: datetime

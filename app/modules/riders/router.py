@@ -2,7 +2,6 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Request
-from redis.exceptions import RedisError
 
 from app.core.rate_limit import limit
 from app.modules.auth.deps import DB, RiderUser
@@ -10,7 +9,7 @@ from app.modules.dispatch import queue, repository
 from app.modules.dispatch.models import OfferStatus
 from app.modules.dispatch.schemas import Pending, Response
 from app.modules.dispatch.service import respond
-from app.modules.riders import location_store, service
+from app.modules.riders import service
 from app.modules.riders.schemas import Ping
 
 router = APIRouter(prefix="/api/riders", tags=["Riders"])
@@ -36,18 +35,14 @@ async def offers(id: UUID, actor: RiderUser, db: DB) -> Pending:
 async def accept(id: UUID, offerId: UUID, actor: RiderUser, db: DB, request: Request) -> Response:
     service.check_rider(id, actor)
     state = request.app.state
-    location = None
-    if state.settings.batching_enabled:
-        try:
-            sample = await location_store.position(
-                state.redis, id, state.clock.now(), state.settings.rider_offline_seconds
-            )
-            if sample and sample.seen_at:
-                location = sample.point
-        except RedisError:
-            location = None
     uid, _ = await respond(
-        db, offerId, OfferStatus.ACCEPTED, actor, settings=state.settings, location=location
+        db,
+        offerId,
+        OfferStatus.ACCEPTED,
+        actor,
+        settings=state.settings,
+        redis=state.redis,
+        clock=state.clock,
     )
     return Response(order_id=uid)
 

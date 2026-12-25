@@ -92,7 +92,11 @@ async def nearby(
             return []
         scores = await redis.zmscore(SEEN, [row[0] for row in rows])
         hits = [
-            Nearby(rider_id=uid, metres=distance)
+            Nearby(
+                rider_id=uid,
+                metres=distance,
+                expires_at=datetime.fromtimestamp(seen + offline_seconds, UTC),
+            )
             for (uid, distance), seen in zip(rows, scores, strict=True)
             if seen is not None and seen > now.timestamp() - offline_seconds
         ]

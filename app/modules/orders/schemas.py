@@ -60,6 +60,8 @@ class OrderView(Quote):
     prep_minutes: int
     version: int
     eta_seconds: int | None = None
+    eta_at: datetime | None = None
+    stale: bool = False
     promised_at: datetime | None = None
     created_at: datetime
     updated_at: datetime

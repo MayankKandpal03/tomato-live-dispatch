@@ -37,8 +37,16 @@ async def listing(db: AsyncSession, rider: UUID) -> Pending:
     return Pending(offers=[OfferView(offer_id=row.id, order_id=row.order_id) for row in rows])
 
 
-async def owner(db: AsyncSession, uid: UUID, rider: UUID) -> UUID | None:
-    return await db.scalar(select(Offer.order_id).where(Offer.id == uid, Offer.rider_id == rider))
+# FIXED: Read the immutable offer identity and proposed route in one authorized query.
+async def owner(db: AsyncSession, uid: UUID, rider: UUID) -> tuple[Order, Offer] | None:
+    row = (
+        await db.execute(
+            select(Order, Offer)
+            .join(Offer, Offer.order_id == Order.id)
+            .where(Offer.id == uid, Offer.rider_id == rider)
+        )
+    ).one_or_none()
+    return (row[0], row[1]) if row else None
 
 
 async def expired(db: AsyncSession) -> list[tuple[UUID, UUID]]:
@@ -139,10 +147,6 @@ async def partners(db: AsyncSession, riders: list[UUID]) -> dict[UUID, Order]:
         .order_by(Order.assigned_at.desc())
     )
     return {o.rider_id: o for o in rows if o.rider_id}
-
-
-async def proposed(db: AsyncSession, uid: UUID, rider: UUID) -> UUID | None:
-    return await db.scalar(select(Offer.partner_id).where(Offer.id == uid, Offer.rider_id == rider))
 
 
 async def lock_pair(db: AsyncSession, uid: UUID, partner: UUID) -> tuple[Order, Order]:

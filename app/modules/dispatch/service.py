@@ -2,16 +2,18 @@
 from datetime import datetime
 from uuid import UUID
 
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import Clock
 from app.core.config import Settings
 from app.core.db import Database
 from app.core.errors import AppError
 from app.modules.auth.models import Rider
-from app.modules.auth.schemas import Actor, Point
+from app.modules.auth.schemas import Actor
 from app.modules.dispatch import repository
 from app.modules.dispatch.models import Offer, OfferStatus
-from app.modules.dispatch.routing import route
+from app.modules.dispatch.routing import comparison, route
 from app.modules.orders import repository as orders
 from app.modules.orders.models import Order, PaymentStatus, Status
 
@@ -52,19 +54,26 @@ async def respond(
     actor: Actor | None = None,
     order_id: UUID | None = None,
     settings: Settings | None = None,
-    location: Point | None = None,
+    redis: Redis | None = None,
+    clock: Clock | None = None,
 ) -> tuple[UUID, int | None]:
+    # FIXED: Redis reads must finish before acquiring database locks.
+    sample = proposed = None
+    if order_id is None and actor:
+        identity = await db.transaction(lambda s: repository.owner(s, uid, actor.id))
+        if not identity:
+            raise AppError("NOT_FOUND", 404, "Offer not found")
+        snapshot, initial = identity
+        order_id = snapshot.id
+        if action == OfferStatus.ACCEPTED and initial.status == OfferStatus.PENDING:
+            proposed = initial.partner_id
+            if proposed and settings and settings.batching_enabled and redis and clock:
+                sample = await comparison(db, redis, snapshot, actor.id, clock.now(), settings)
+    if order_id is None:
+        raise AppError("NOT_FOUND", 404, "Offer not found")
+
     async def work(session: AsyncSession) -> tuple[UUID, int | None, OfferStatus]:
         target = order_id
-        if target is None and actor:
-            target = await repository.owner(session, uid, actor.id)
-        if target is None:
-            raise AppError("NOT_FOUND", 404, "Offer not found")
-        proposed = (
-            await repository.proposed(session, uid, actor.id)
-            if actor and settings and settings.batching_enabled
-            else None
-        )
         order: Order | None
         partner = None
         if proposed:
@@ -100,23 +109,33 @@ async def respond(
         if result != OfferStatus.ACCEPTED:
             await release(session, order, offer, rider, result, now)
             return target, order.dispatch_attempts, result
-        if partner and settings:
-            last = (
-                route(partner, order, location, settings)
-                if location and partner.rider_id == rider.id
-                else None
-            )
-            if last is None:
+        batch: dict[str, str] = {}
+        if partner:
+            plan = None
+            if (
+                sample
+                and sample.seen_at
+                and clock
+                and settings
+                and partner.rider_id == rider.id
+                and (clock.now() - sample.seen_at).total_seconds() < settings.rider_offline_seconds
+                and rider.is_active
+                and rider.active_orders + rider.reserved_slots <= rider.capacity
+            ):
+                plan = route(partner, order, sample.point, settings)
+            if plan is None:
                 await release(session, order, offer, rider, OfferStatus.REPLACED, now)
                 return target, order.dispatch_attempts, OfferStatus.REPLACED
             else:
+                last, first = plan
+                batch["first_pickup"] = str(first)
                 partner.batched_with = order.id
                 order.batched_with = partner.id
                 partner.batch_last = last
                 order.batch_last = not last
                 partner.version += 1
                 partner.updated_at = now
-                await orders.record(session, partner, "BATCHED", now)
+                await orders.record(session, partner, "BATCHED", now, None, **batch)
         rider.reserved_slots -= 1
         rider.active_orders += 1
         offer.status = result
@@ -126,7 +145,14 @@ async def respond(
         order.version += 1
         order.next_dispatch_at = None
         await orders.record(
-            session, order, "ASSIGNED", now, actor, rider_id=str(rider.id), offer_id=str(offer.id)
+            session,
+            order,
+            "ASSIGNED",
+            now,
+            actor,
+            rider_id=str(rider.id),
+            offer_id=str(offer.id),
+            **batch,
         )
         return target, None, result
 

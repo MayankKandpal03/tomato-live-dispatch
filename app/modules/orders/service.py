@@ -6,7 +6,9 @@ from math import ceil
 from typing import Any
 from uuid import UUID, uuid4
 
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import State
 
 from app.core.clock import Clock
 from app.core.config import Settings
@@ -34,6 +36,8 @@ from app.modules.orders.schemas import (
 from app.modules.orders.state_machine import authorize, visible
 from app.modules.payments.repository import refund_original
 from app.modules.restaurants.service import restaurant
+from app.modules.riders.location_store import position
+from app.modules.riders.schemas import Position
 
 
 def digest(data: OrderInput) -> str:
@@ -69,7 +73,15 @@ async def quote(
     return bill, pickup, drop, shop.avg_prep_minutes
 
 
-def view(order: Order, now: datetime, settings: Settings, *, receipt: bool = False) -> OrderView:
+def view(
+    order: Order,
+    now: datetime,
+    settings: Settings,
+    *,
+    receipt: bool = False,
+    sample: Position | None = None,
+    partner: Order | None = None,
+) -> OrderView:
     result = OrderView.model_validate(
         {
             **vars(order),
@@ -88,8 +100,34 @@ def view(order: Order, now: datetime, settings: Settings, *, receipt: bool = Fal
         }
     )
     if not receipt:
-        result.eta_seconds = eta(result, now, settings)
+        active = order.rider_id and order.status in (Status.READY, Status.PICKED_UP)
+        result.stale = bool(
+            active
+            and (
+                not sample or not sample.seen_at or (now - sample.observed_at).total_seconds() > 30
+            )
+        )
+        point = sample.point if sample and not result.stale else None
+        result.eta_seconds = eta(result, now, settings, point, partner)
+        if result.eta_seconds is not None:
+            result.eta_at = now + timedelta(seconds=result.eta_seconds)
     return result
+
+
+# FIXED: Read location and the other stop outside the order transaction.
+async def current(state: State, order: Order) -> tuple[OrderView, Position | None]:
+    now = state.clock.now()
+    sample = partner = None
+    if order.rider_id and order.status in (Status.READY, Status.PICKED_UP):
+        try:
+            sample = await position(
+                state.redis, order.rider_id, now, state.settings.rider_offline_seconds
+            )
+        except RedisError:
+            pass
+        if order.batched_with:
+            partner = await state.db.transaction(lambda s: repository.get(s, order.batched_with))
+    return view(order, now, state.settings, sample=sample, partner=partner), sample
 
 
 async def create(
@@ -143,12 +181,10 @@ async def find(
 
 
 async def listing(
-    db: AsyncSession,
+    state: State,
     actor: Actor,
     cursor: str | None,
     limit: int,
-    now: datetime,
-    settings: Settings,
 ) -> OrderPage:
     start = None
     if cursor is not None:
@@ -160,12 +196,16 @@ async def listing(
             start = (time, UUID(uid))
         except ValueError:
             raise AppError("VALIDATION_ERROR", 422, "Invalid cursor") from None
-    rows = await repository.listing(db, actor, start, limit)
+    rows: list[Order] = await state.db.transaction(
+        lambda s: repository.listing(s, actor, start, limit)
+    )
     next_cursor = None
     if len(rows) > limit:
         last = rows[limit - 1]
         next_cursor = f"{last.created_at.isoformat()}|{last.id}"
-    return OrderPage(items=[view(o, now, settings) for o in rows[:limit]], next_cursor=next_cursor)
+    return OrderPage(
+        items=[(await current(state, o))[0] for o in rows[:limit]], next_cursor=next_cursor
+    )
 
 
 async def change(
@@ -175,9 +215,17 @@ async def change(
     data: StatusInput,
     now: datetime,
     settings: Settings,
+    partner: Order | None = None,
 ) -> None:
     target = data.status
     authorize(order, target, actor)
+    # FIXED: Enforce the same pickup and drop sequence promised to both customers.
+    if partner and order.batched_with == partner.id:
+        if target == Status.PICKED_UP and partner.status == Status.READY:
+            if await repository.first_pickup(db, order.id) == partner.id:
+                raise AppError("ROUTE_OUT_OF_ORDER", 409, "Collect the other order first")
+        if target == Status.DELIVERED and (order.batch_last or partner.status != Status.PICKED_UP):
+            raise AppError("ROUTE_OUT_OF_ORDER", 409, "Complete the earlier stop first")
     if target in (Status.CANCELLED, Status.DELIVERED):
         await release_for_terminal(db, order, now)
     if target == Status.CANCELLED:
@@ -199,23 +247,27 @@ async def change(
     order.version += 1
     if target == Status.ACCEPTED:
         order.promised_at = now + timedelta(seconds=view(order, now, settings).eta_seconds or 0)
-    await repository.record(db, order, target.value, now, actor, reason=order.cancel_reason)
+    await repository.record(
+        db, order, target.value, now, actor, reason=order.cancel_reason, version=order.version
+    )
 
 
 async def transition(
     db: Database, uid: UUID, actor: Actor, data: StatusInput, clock: Clock, settings: Settings
-) -> OrderView:
-    async def work(session: AsyncSession) -> OrderView:
+) -> Order:
+    async def work(session: AsyncSession) -> Order | None:
         previous = await find(session, uid)
+        other = previous.batched_with
         partner = None
-        if previous.batched_with:
-            order, partner = await lock_pair(session, uid, previous.batched_with)
+        if other:
+            order, partner = await lock_pair(session, uid, other)
         else:
             order = await find(session, uid, lock=True)
-            if order.batched_with:
-                order, partner = await lock_pair(session, uid, order.batched_with)
+        # A new pairing requires starting over in sorted lock order.
+        if order.batched_with != other:
+            return None
         now = clock.now()
-        await change(session, order, actor, data, now, settings)
+        await change(session, order, actor, data, now, settings, partner)
         if partner and partner.batched_with == order.id:
             if order.status in (Status.CANCELLED, Status.DELIVERED):
                 partner.batched_with = None
@@ -223,9 +275,13 @@ async def transition(
             partner.version += 1
             partner.updated_at = now
             await repository.record(session, partner, "ROUTE_UPDATED", now)
-        return view(order, now, settings)
+        return order
 
-    return await db.transaction(work)
+    for _ in range(3):
+        result = await db.transaction(work)
+        if result:
+            return result
+    raise AppError("SERVICE_UNAVAILABLE", 503, "Route changed, retry shortly")
 
 
 async def cleanup(db: Database, now: datetime, settings: Settings) -> tuple[int, int]:

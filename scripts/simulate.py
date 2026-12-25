@@ -89,7 +89,18 @@ async def simulate(client, args):
         return response.raise_for_status().json()
 
     async def stage(uid, actor, status):
-        return await post(f"/api/orders/{uid}/status", actor, {"status": status})
+        # FIXED: A shared rider must finish the preceding stop on the other task.
+        async with asyncio.timeout(25):
+            while True:
+                result = await client.post(
+                    f"/api/orders/{uid}/status", headers=headers(actor), json={"status": status}
+                )
+                if (
+                    result.status_code != 409
+                    or result.json()["error"]["code"] != "ROUTE_OUT_OF_ORDER"
+                ):
+                    return result.raise_for_status().json()
+                await asyncio.sleep(0.2)
 
     async def watch(uid, customer):
         first = True

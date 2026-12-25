@@ -1,11 +1,8 @@
 # ADDED: Each tool is bound to one authorized order. No model-supplied identifiers.
-from redis.exceptions import RedisError
 from starlette.datastructures import State
 
 from app.modules.orders import service as orders
-from app.modules.orders.eta import eta
-from app.modules.orders.models import Order, Status
-from app.modules.riders.location_store import position
+from app.modules.orders.models import Order
 from app.modules.support import repository
 from app.modules.support.delay_classifier import classify
 from app.modules.support.schemas import Answer
@@ -28,22 +25,11 @@ class Tools:
         )
 
     async def get_rider_eta(self) -> None:
-        order = self.order
-        now = self.state.clock.now()
-        settings = self.state.settings
-        if order.rider_id and order.status in (Status.READY, Status.PICKED_UP):
-            try:
-                sample = await position(
-                    self.state.redis, order.rider_id, now, settings.rider_offline_seconds
-                )
-                self.offline = not sample or not sample.seen_at
-                if sample and sample.seen_at:
-                    self.result.rider = sample.point
-            except RedisError:
-                self.result.rider = None
-        self.result.eta_seconds = eta(
-            orders.view(order, now, settings), now, settings, self.result.rider
-        )
+        view, sample = await orders.current(self.state, self.order)
+        self.offline = bool(self.order.rider_id and (not sample or not sample.seen_at))
+        self.result.eta_seconds = view.eta_seconds
+        if sample and not view.stale:
+            self.result.rider = sample.point
 
     async def get_delay_analysis(self) -> None:
         order = self.order

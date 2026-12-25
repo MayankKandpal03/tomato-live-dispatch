@@ -95,3 +95,35 @@ async def test_queue_timeout_and_next_rider(client, cohort, state, ping, ready_o
     assert await offers(client, near) == await offers(client, far) == []
     assert (await state.db.transaction(invariants))["violations"] == 0
     await state.redis.delete(queue.STREAM)
+
+
+# FIXED: Time spent waiting for the order lock counts against the last ping.
+async def test_offline_while_waiting(client, state, clock, cohort, ready_order, ping, monkeypatch):
+    from app.modules.dispatch import repository
+    from app.modules.orders.models import Order
+    from app.modules.riders.location_store import sweep
+
+    rider, other, _ = cohort["riders"]
+    order = UUID((await ready_order())["id"])
+    await ping(rider)
+    clock.advance(59)
+    await ping(other, 28.62)
+    selected = asyncio.Event()
+    eligible = repository.eligible
+
+    async def signal(*args, **kwargs):
+        found = await eligible(*args, **kwargs)
+        selected.set()
+        return found
+
+    monkeypatch.setattr(repository, "eligible", signal)
+    async with state.db.sessions.begin() as session:
+        await session.get(Order, order, with_for_update=True)
+        task = asyncio.create_task(dispatch(state.db, state.redis, clock, state.settings, order, 0))
+        await asyncio.wait_for(selected.wait(), 2)
+        clock.advance(2)
+        assert UUID(rider["id"]) in await sweep(state.redis, clock.now(), 60)
+    await task
+    assert not await offers(client, rider)
+    assert (await offers(client, other))[0]["order_id"] == str(order)
+    assert (await state.db.transaction(invariants))["violations"] == 0

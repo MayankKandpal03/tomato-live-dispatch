@@ -128,7 +128,7 @@ Open [the map](http://127.0.0.1:8000/demo/) with an order ID and the owning cust
 - Send a bearer to `GET /api/orders/{id}/track` for SSE. Read `snapshot`, `status`, `location` and `end` events. Each carries current order information. ETA is in seconds. Reconnect for a fresh snapshot. A terminal order has no live coordinates.
 - Connect Socket.IO at `/socket.io` using `{auth:{token},transports:["websocket"]}`. Emit `order:subscribe` with `{order_id}` and check the `{ok}` acknowledgement. Listen for the same event names prefixed with `order:`. Emit `order:unsubscribe` with the same ID. Riders can send `rider:location` and listen for `offer:new` and `offer:expired`. The offers endpoint remains authoritative.
 
-The worker relays committed updates. Pings publish a rider ID from Redis. Viewers share batched assignment checks and refresh after a missed notification. Events carry the latest state and can coalesce under load.
+The worker relays committed updates. Pings publish a rider ID from Redis. Viewers share batched assignment checks and refresh after a missed notification. Connected viewers receive missed status transitions in order. Recovered stages omit the old position and ETA. Location updates may be combined. Current estimates use the same route and fresh position across order reads, support and tracking. `eta_at` is UTC. A position older than 30 seconds is `stale`. A rider silent for 60 seconds is `offline`.
 
 ## Support
 
@@ -153,7 +153,7 @@ Local Compose run with 300 orders arriving over 120 seconds, 100 riders and a fi
 
 - `RATE_LIMIT_ENABLED=true` uses per-user Redis buckets and returns 429 with retry information. Payment callbacks are exempt.
 - `SURGE_ENABLED=true` compares waiting orders with nearby free slots, widens the radius to 8 km at a ratio of 1.5 and prioritizes waiting jobs by age and distance. View recent zones at `GET /api/admin/surge`. Prices and the acceptance deadline stay fixed.
-- `BATCHING_ENABLED=true` can pair a second order before pickup. Pickups must be within 300 m, drops within 1.5 km, projected detour at most six minutes and rider distance within 200 m of the closest eligible rider. The stream reports `batched` and `stops_before_you`.
+- `BATCHING_ENABLED=true` can pair a second order before pickup. Pickups must be within 300 m, drops within 1.5 km, projected detour at most six minutes and rider distance within 200 m of the closest eligible rider. Acceptance rechecks distance limits. Collect both orders in pickup order before delivering the first drop. Early stops return `409 ROUTE_OUT_OF_ORDER`. The stream reports `batched` and `stops_before_you`.
 - After delivery the customer may `POST /api/orders/{id}/reviews` once per party with `{"kind":"rider","stars":5,"comment":"On time"}` or kind `restaurant`. GET the same path for permitted feedback. Aggregate scores are available at `/api/restaurants/{id}/rating` and `/api/riders/{id}/rating`.
 
 All bonuses enabled locally with 100 riders and 200 orders arriving over 40 seconds in fast mode. All 200 delivered, 19 invalidated routes returned to dispatch, 20 streams finished, 33 approach samples passed and the audit found zero violations. First-offer p95 was 376 ms. The baseline and bonus runs used different arrival rates and rider response times.

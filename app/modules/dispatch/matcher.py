@@ -9,12 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.clock import Clock
 from app.core.config import Settings
 from app.core.db import Database
-from app.modules.auth.schemas import Point
 from app.modules.dispatch import repository, routing
 from app.modules.dispatch.models import Offer, OfferStatus
 from app.modules.dispatch.service import available
 from app.modules.orders import repository as orders
-from app.modules.riders.location_store import nearby
 from app.modules.riders.schemas import Nearby
 
 
@@ -50,6 +48,10 @@ async def dispatch(
             return True
         if not await repository.reserve(session, hit.rider_id):
             return False
+        # FIXED: The candidate can age out during either database lock wait.
+        if clock.now() >= hit.expires_at:
+            await session.rollback()
+            return False
         now = await repository.wall_time(session)
         order.dispatch_attempts += 1
         order.next_dispatch_at = None
@@ -77,43 +79,21 @@ async def dispatch(
         )
         return True
 
-    origin = Point(lat=snapshot.pickup_lat, lng=snapshot.pickup_lng)
     limit = 50
     while True:
-        hits = await nearby(
-            redis,
-            origin,
-            radius,
-            limit + 1,
-            clock.now(),
-            settings.rider_offline_seconds,
+        ranked, more = await routing.ranked(
+            db, redis, snapshot, clock.now(), settings, radius, limit
         )
-        if len(hits) > limit and hits[-1].metres == hits[-2].metres:
-            limit *= 2
-            continue
-        candidates = hits[:limit]
-        if candidates:
-            loads = await db.transaction(
-                partial(
-                    repository.eligible,
-                    uid=uid,
-                    riders=[h.rider_id for h in candidates],
-                    cooldown=settings.reoffer_cooldown_seconds,
-                )
-            )
-            ranked = sorted(
-                (h for h in candidates if h.rider_id in loads),
-                key=lambda h: (h.metres, loads[h.rider_id], h.rider_id),
-            )
+        if ranked:
             partner = None
-            if settings.batching_enabled and ranked:
+            if settings.batching_enabled:
                 partner = await routing.prefer(db, redis, snapshot, ranked, clock.now(), settings)
             for i, hit in enumerate(ranked):
                 if await db.transaction(
                     partial(try_offer, hit=hit, partner=partner if i == 0 else None)
                 ):
                     return
-        if len(hits) <= limit:
+        if not more:
             break
         limit *= 2
     await db.transaction(lambda s: try_offer(s, None))

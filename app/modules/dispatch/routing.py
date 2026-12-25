@@ -4,6 +4,7 @@ from datetime import datetime
 from uuid import UUID
 
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from app.core.config import Settings
 from app.core.db import Database
@@ -12,7 +13,7 @@ from app.modules.auth.schemas import Point
 from app.modules.dispatch import repository
 from app.modules.orders.models import Order, Status
 from app.modules.riders.location_store import nearby, position
-from app.modules.riders.schemas import Nearby
+from app.modules.riders.schemas import Nearby, Position
 
 
 def pickup(order: Order) -> Point:
@@ -23,7 +24,9 @@ def drop(order: Order) -> Point:
     return Point(lat=order.drop_lat, lng=order.drop_lng)
 
 
-def route(first: Order, second: Order, rider: Point, settings: Settings) -> bool | None:
+def route(
+    first: Order, second: Order, rider: Point, settings: Settings
+) -> tuple[bool, UUID] | None:
     # True means the existing customer receives the second drop.
     if first.status != Status.READY or first.batched_with or first.id == second.id:
         return None
@@ -43,7 +46,68 @@ def route(first: Order, second: Order, rider: Point, settings: Settings) -> bool
     )
     if seconds + (settings.handover_seconds if last else 0) > 360:
         return None
-    return last
+    return last, first.id if first_leg is a else second.id
+
+
+# FIXED: Compare against eligible riders, including candidates beyond the first page.
+async def ranked(
+    db: Database,
+    redis: Redis,
+    order: Order,
+    now: datetime,
+    settings: Settings,
+    radius: float,
+    limit: int = 50,
+) -> tuple[list[Nearby], bool]:
+    while True:
+        hits = await nearby(
+            redis, pickup(order), radius, limit + 1, now, settings.rider_offline_seconds
+        )
+        if len(hits) <= limit or hits[-1].metres != hits[-2].metres:
+            break
+        limit *= 2
+    page = hits[:limit]
+    if not page:
+        return [], False
+    loads = await db.transaction(
+        lambda s: repository.eligible(
+            s, order.id, [h.rider_id for h in page], settings.reoffer_cooldown_seconds
+        )
+    )
+    ordered = sorted(
+        (h for h in page if h.rider_id in loads),
+        key=lambda h: (h.metres, loads[h.rider_id], h.rider_id),
+    )
+    return ordered, len(hits) > limit
+
+
+async def comparison(
+    db: Database, redis: Redis, order: Order, rider: UUID, now: datetime, settings: Settings
+) -> Position | None:
+    try:
+        sample = await position(redis, rider, now, settings.rider_offline_seconds)
+        if not sample or not sample.seen_at:
+            return None
+        metres = distance_m(sample.point, pickup(order))
+        radius = settings.dispatch_radius_km * 1000
+        if metres > radius and settings.surge_enabled:
+            if await zone(db, redis, order, now, settings) == "surge":
+                radius = max(radius, 8000)
+        if metres > radius:
+            return None
+        # The pending offer already occupies the proposed rider's slot.
+        limit = 50
+        while True:
+            candidates, more = await ranked(db, redis, order, now, settings, radius, limit)
+            if candidates:
+                return (
+                    sample if metres <= candidates[0].metres + settings.batch_max_extra_m else None
+                )
+            if not more:
+                return sample
+            limit *= 2
+    except RedisError:
+        return None
 
 
 async def prefer(

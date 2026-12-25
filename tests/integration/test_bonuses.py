@@ -88,13 +88,17 @@ async def test_batched_delivery_and_reviews(client, state, cohort, ready_order, 
         )
 
     assert (await review()).status_code == 409
-    for path in (a, b):
-        for status in ("PICKED_UP", "DELIVERED"):
+    # UPDATED: Both pickups precede the first drop. Each status must still succeed.
+    for status in ("PICKED_UP", "DELIVERED"):
+        for path in (a, b):
             response = await client.post(
                 path + "/status", headers=bearer(first), json={"status": status}
             )
             assert response.status_code == 200
-        assert not (await read(b))["batched"]
+            if status == "DELIVERED":
+                assert not (await read(b))["batched"]
+            else:
+                assert (await read(b))["batched"]
     assert (await state.db.transaction(invariants))["violations"] == 0
     assert (await review(target_id=second["id"])).status_code == 422
     assert (await review(stars=True)).status_code == 422
@@ -132,4 +136,59 @@ async def test_pickup_invalidates_second_batch_offer(client, state, cohort, read
     assert (await client.post(accept, headers=bearer(rider))).status_code == 409
     view = await client.get("/api/orders/" + second, headers=bearer(cohort["customers"][0]))
     assert view.json()["rider_id"] is None
+    assert (await state.db.transaction(invariants))["violations"] == 0
+
+
+async def test_batch_rider_moves_away(client, state, cohort, ready_order, assign, ping):
+    state.settings.batching_enabled = True
+    rider, other, _ = cohort["riders"]
+    await ping(rider, 28.6107)
+    first = await ready_order()
+    await assign(first, rider)
+    await ping(other)
+    for lat in (28.615, 28.70):
+        second = await ready_order()
+        url = await assign(second, rider, accept=False)
+        await ping(rider, lat)
+        response = await client.post(url, headers=bearer(rider))
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "ORDER_UNAVAILABLE"
+        assert (await state.db.transaction(invariants))["violations"] == 0
+        await ping(rider, 28.6107)
+
+
+async def test_batch_delivery_order(client, state, cohort, ready_order, assign, ping):
+    state.settings.batching_enabled = True
+    rider = cohort["riders"][0]
+    await ping(rider)
+    a = await ready_order(drop={"lat": 28.61, "lng": 77.21})
+    b = await ready_order(drop={"lat": 28.61, "lng": 77.211})
+    await assign(a, rider)
+    await assign(b, rider)
+
+    async def stage(o, status):
+        r = await client.post(
+            f"/api/orders/{o['id']}/status", headers=bearer(rider), json={"status": status}
+        )
+        return r.status_code
+
+    assert await stage(b, "PICKED_UP") == 409
+    assert await stage(a, "PICKED_UP") == 200
+    assert await stage(a, "DELIVERED") == 409
+    assert await stage(b, "PICKED_UP") == 200
+    await ping(rider, 28.615, 77.211)
+    h = bearer(cohort["customers"][0])
+    detail = (await client.get("/api/orders/" + b["id"], headers=h)).json()
+    answer = (
+        await client.post(
+            "/api/support/ask",
+            headers=h,
+            json={"order_id": b["id"], "question": "Where is my order?"},
+        )
+    ).json()
+    assert detail["stops_before_you"] == 1
+    assert detail["eta_seconds"] == answer["eta_seconds"]
+    assert await stage(b, "DELIVERED") == 409
+    assert await stage(a, "DELIVERED") == 200
+    assert await stage(b, "DELIVERED") == 200
     assert (await state.db.transaction(invariants))["violations"] == 0

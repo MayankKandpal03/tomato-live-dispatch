@@ -46,13 +46,13 @@ function renderFrame(frame) {
     map.panTo(markers.Rider.getLatLng())
   el('stage').textContent = frame.status.replaceAll('_', ' ')
   el('eta').textContent =
-    frame.eta_seconds == null ? 'Trip complete' : Math.ceil(frame.eta_seconds / 60) + ' min away'
+    frame.eta_seconds == null ? (['DELIVERED','CANCELLED'].includes(frame.status) ? 'Trip complete' : 'Updating ETA…') : Math.ceil(frame.eta_seconds / 60) + ' min away'
   el('updated').textContent = frame.rider
     ? 'Last position at ' + new Date(frame.rider.ts * 1000).toLocaleTimeString()
     : ''
-  el('connection').textContent = frame.stale
+  el('connection').textContent = frame.offline
     ? 'Rider offline · last known position'
-    : 'Live updates connected'
+    : frame.stale ? 'Position delayed · last known position' : 'Live updates connected'
 }
 
 function reset(message) {

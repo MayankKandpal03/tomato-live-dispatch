@@ -5,7 +5,8 @@ from math import ceil
 from app.core.config import Settings
 from app.core.geo import distance_m
 from app.modules.auth.schemas import Point
-from app.modules.orders.models import Status
+from app.modules.dispatch.routing import drop, pickup
+from app.modules.orders.models import Order, Status
 from app.modules.orders.schemas import OrderView
 
 
@@ -14,7 +15,7 @@ def eta(
     now: datetime,
     settings: Settings,
     position: Point | None = None,
-    prior_drop: Point | None = None,
+    partner: Order | None = None,
 ) -> int | None:
     if order.status in (Status.CANCELLED, Status.DELIVERED):
         return None
@@ -22,15 +23,29 @@ def eta(
     def travel(a: Point, b: Point) -> float:
         return distance_m(a, b) * settings.road_factor * 3.6 / settings.speed_kmph
 
-    extra = order.stops_before_you * settings.handover_seconds
-
-    def remaining(origin: Point) -> float:
-        if prior_drop and order.stops_before_you:
-            return travel(origin, prior_drop) + travel(prior_drop, order.drop)
-        return travel(origin, order.drop)
+    # FIXED: Each viewer sees only their own destination and remaining time.
+    if partner and order.batched:
+        pickups = []
+        if order.status == Status.READY:
+            pickups.append(order.pickup)
+        if partner.status == Status.READY:
+            pickups.append(pickup(partner))
+        if position:
+            pickups.sort(key=lambda point: distance_m(position, point))
+        origin = position or (pickups[0] if pickups else order.pickup)
+        seconds = 0.0 if position or not pickups else float(settings.first_mile_seconds)
+        for stop in pickups:
+            seconds += travel(origin, stop) + settings.pickup_wait_seconds
+            origin = stop
+        if order.stops_before_you:
+            seconds += travel(origin, drop(partner)) + settings.handover_seconds
+            origin = drop(partner)
+        if pickups:
+            seconds += settings.handover_seconds
+        return max(30, ceil(seconds + travel(origin, order.drop)))
 
     if order.status == Status.PICKED_UP:
-        return max(30, ceil(remaining(position or order.pickup))) + extra
+        return max(30, ceil(travel(position or order.pickup, order.drop)))
     wait: float = settings.dispatch_buffer_seconds + settings.first_mile_seconds
     if order.status in (Status.PLACED, Status.ACCEPTED):
         elapsed = (now - (order.accepted_at or order.created_at)).total_seconds()
@@ -39,4 +54,4 @@ def eta(
         wait = (
             travel(position, order.pickup) if position else settings.first_mile_seconds
         ) + settings.pickup_wait_seconds
-    return max(30, ceil(wait + remaining(order.pickup) + settings.handover_seconds)) + extra
+    return max(30, ceil(wait + travel(order.pickup, order.drop) + settings.handover_seconds))

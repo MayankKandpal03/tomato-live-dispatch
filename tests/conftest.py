@@ -242,3 +242,24 @@ def ready_order(place, pay, client, cohort):
         return response.json()
 
     return create
+
+
+# ADDED: Exercise the worker and the public acceptance contract together.
+@pytest.fixture
+def assign(client, state):
+    from uuid import UUID
+
+    from app.modules.dispatch.matcher import dispatch
+
+    async def send(order, rider, *, accept=True):
+        await dispatch(state.db, state.redis, state.clock, state.settings, UUID(order["id"]), 0)
+        path = f"/api/riders/{rider['id']}/offers"
+        result = await client.get(path, headers=bearer(rider))
+        offer = next(o for o in result.json()["offers"] if o["order_id"] == order["id"])
+        url = path + "/" + offer["offer_id"] + "/accept"
+        if accept:
+            response = await client.post(url, headers=bearer(rider))
+            assert response.status_code == 200, response.text
+        return url
+
+    return send

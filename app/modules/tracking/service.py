@@ -6,18 +6,14 @@ from functools import partial
 from typing import Any
 from uuid import UUID
 
-from redis.exceptions import RedisError
 from starlette.datastructures import State
 
 from app.core.errors import AppError
 from app.modules.auth.models import Role
 from app.modules.auth.schemas import Actor
-from app.modules.dispatch.routing import drop
-from app.modules.orders import repository as order_rows
 from app.modules.orders import service as orders
-from app.modules.orders.eta import eta
 from app.modules.orders.models import Order, Status
-from app.modules.riders.location_store import position
+from app.modules.tracking import repository
 from app.modules.tracking.hub import Hub
 
 type Frame = tuple[str, dict[str, Any]]
@@ -49,30 +45,16 @@ async def frames(state: State, order: Order, actor: Actor) -> AsyncGenerator[Fra
                 keys.add(str(rider))
             for key in keys:
                 hub.watchers[key].add(event)
-            now = state.clock.now()
-            sample = None
-            if rider and order.status not in TERMINAL:
-                try:
-                    sample = await position(
-                        state.redis, rider, now, state.settings.rider_offline_seconds
-                    )
-                except RedisError:
-                    pass
-            prior = None
-            if order.batched_with and order.batch_last:
-                prior = await state.db.transaction(partial(order_rows.get, uid=order.batched_with))
+            view, sample = await orders.current(state, order)
             current = await hub.latest(uid)
             if current is None:
                 yield "error", {"code": "SERVICE_UNAVAILABLE"}
                 return
-            if current.rider_id != rider or current.batched_with != order.batched_with:
+            if current.version != order.version or current.rider_id != rider:
                 order = current
                 continue
             order = current
             terminal = order.status in TERMINAL
-            if terminal:
-                sample = None
-            view = orders.view(order, now, state.settings)
             data: dict[str, Any] = {
                 "order_id": str(uid),
                 "status": order.status,
@@ -82,14 +64,10 @@ async def frames(state: State, order: Order, actor: Actor) -> AsyncGenerator[Fra
                 "pickup": view.pickup.model_dump(),
                 "drop": view.drop.model_dump(),
                 "rider": None,
-                "stale": bool(rider and not terminal and (not sample or not sample.seen_at)),
-                "eta_seconds": eta(
-                    view,
-                    now,
-                    state.settings,
-                    sample.point if sample and sample.seen_at else None,
-                    drop(prior) if prior and prior.status not in TERMINAL else None,
-                ),
+                "stale": view.stale,
+                "offline": bool(rider and not terminal and (not sample or not sample.seen_at)),
+                "eta_seconds": view.eta_seconds,
+                "eta_at": view.eta_at.isoformat() if view.eta_at else None,
             }
             if sample:
                 data["rider"] = {
@@ -100,8 +78,37 @@ async def frames(state: State, order: Order, actor: Actor) -> AsyncGenerator[Fra
             if not previous:
                 yield "snapshot", data
             elif previous["version"] != order.version:
+                if order.version > previous["version"] + 1:
+                    missed = await state.db.transaction(
+                        partial(
+                            repository.stages,
+                            uid=uid,
+                            after=previous["version"],
+                            before=order.version,
+                        )
+                    )
+                    # A current position must never be attached to an earlier stage.
+                    old_version = previous["version"]
+                    for stage in missed:
+                        if stage.type == order.status:
+                            break
+                        previous = {
+                            **data,
+                            "version": stage.data["version"],
+                            "status": stage.type,
+                            "rider": None,
+                            "eta_seconds": None,
+                            "eta_at": None,
+                            "batched": False,
+                            "stops_before_you": 0,
+                            "stale": False,
+                            "offline": False,
+                        }
+                        yield "status", previous
+                    if previous["version"] != old_version:
+                        continue
                 yield "status", data
-            elif previous["rider"] != data["rider"] or previous["stale"] != data["stale"]:
+            elif any(previous[key] != data[key] for key in ("rider", "stale", "offline")):
                 yield "location", data
             if terminal:
                 yield "end", {"status": order.status, "order_id": str(uid)}

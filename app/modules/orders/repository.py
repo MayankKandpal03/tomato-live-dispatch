@@ -141,3 +141,14 @@ async def flag_offline(db: AsyncSession, previous: Order, now: datetime) -> None
         and order.status in (Status.READY, Status.PICKED_UP)
     ):
         await record(db, order, "RIDER_OFFLINE", now)
+
+
+# ADDED: The paired orders share one immutable pickup decision.
+async def first_pickup(db: AsyncSession, uid: UUID) -> UUID | None:
+    event = await db.scalar(
+        select(OrderEvent)
+        .where(OrderEvent.order_id == uid, OrderEvent.type.in_(["BATCHED", "ASSIGNED"]))
+        .order_by(OrderEvent.id.desc())
+        .limit(1)
+    )
+    return UUID(event.data["first_pickup"]) if event and event.data.get("first_pickup") else None
