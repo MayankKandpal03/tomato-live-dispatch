@@ -22,6 +22,24 @@ async def offers(client, rider):
     return response.json()["offers"]
 
 
+async def test_dispatch_failure_and_idle_retry_do_not_renew_readiness(state, monkeypatch):
+    monkeypatch.setattr(queue, "STREAM", "test:" + str(uuid4()))
+    await state.redis.xgroup_create(queue.STREAM, queue.GROUP, id="0", mkstream=True)
+
+    async def fail(*args):
+        raise RuntimeError("dispatch unavailable")
+
+    monkeypatch.setattr(queue, "dispatch", fail)
+    args = state.db, state.redis, state.clock, state.settings
+    await queue.enqueue(state.redis, uuid4(), 0)
+    assert await queue.consume(*args) is False
+    assert await queue.consume(*args) is False
+    pending = await state.redis.xpending_range(queue.STREAM, queue.GROUP, "-", "+", 1)
+    await state.redis.xack(queue.STREAM, queue.GROUP, pending[0]["message_id"])
+    assert await queue.consume(*args) is True
+    await state.redis.delete(queue.STREAM)
+
+
 @pytest.mark.race
 async def test_capacity_and_accept_replays(client, cohort, state, ping, ready_order):
     rider, other, _ = cohort["riders"]

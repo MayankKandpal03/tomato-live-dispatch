@@ -10,7 +10,7 @@ from app.modules.auth.models import Rider
 from app.modules.auth.schemas import Point
 from app.modules.dispatch.models import Offer, OfferStatus
 from app.modules.dispatch.schemas import OfferView, Pending
-from app.modules.orders.models import Order, PaymentStatus, Status
+from app.modules.orders.models import Order, OrderEvent, PaymentStatus, Status
 
 
 async def wall_time(db: AsyncSession) -> datetime:
@@ -49,6 +49,20 @@ async def owner(db: AsyncSession, uid: UUID, rider: UUID) -> tuple[Order, Offer]
         )
     ).one_or_none()
     return (row[0], row[1]) if row else None
+
+
+async def offered_radius(db: AsyncSession, offer: Offer, normal: float) -> float:
+    data = await db.scalar(
+        select(OrderEvent.data).where(
+            OrderEvent.order_id == offer.order_id,
+            OrderEvent.type == "OFFER_CREATED",
+            OrderEvent.data["offer_id"].as_string() == str(offer.id),
+        )
+    )
+    if data and "radius_m" in data:
+        return float(data["radius_m"])
+    # Offers created before the upgrade recorded only the zone.
+    return max(normal, 8000) if data and data.get("zone") == "surge" else normal
 
 
 async def expired(db: AsyncSession) -> list[tuple[UUID, UUID]]:

@@ -39,9 +39,8 @@ async def run_worker(
     async with asyncio.TaskGroup() as jobs:
 
         async def consume() -> None:
-            await queue.consume(db, redis, clock, settings)
-            # FIXED: Renew only after a successful dispatch poll, including idle polls.
-            await redis.set(HEARTBEAT, "ok", ex=12)
+            if await queue.consume(db, redis, clock, settings):
+                await redis.set(HEARTBEAT, "ok", ex=12)
 
         jobs.create_task(periodic(stop, 0.01, consume))
         jobs.create_task(periodic(stop, 1, lambda: queue.expire(db, redis)))

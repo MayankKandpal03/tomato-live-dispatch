@@ -3,10 +3,81 @@ import asyncio
 from uuid import UUID, uuid4
 
 from conftest import bearer
+from sqlalchemy import event
 
 from app.modules.admin.repository import invariants
 from app.modules.dispatch.matcher import dispatch
 from app.modules.dispatch.routing import zones
+
+
+async def move_shop(client, cohort, lat):
+    response = await client.post(
+        "/api/eval/actors",
+        json={
+            "near": {"lat": lat, "lng": 77.2},
+            "riders": 0,
+            "customers": 0,
+            "restaurants": 1,
+            "rider_capacity": 2,
+        },
+    )
+    cohort["restaurants"][0] = response.json()["restaurants"][0]
+
+
+async def test_batch_eta_and_page_follow_accepted_pickups(
+    client, cohort, ready_order, assign, state, ping, monkeypatch
+):
+    from unittest.mock import Mock
+
+    state.settings.batching_enabled = True
+    rider = cohort["riders"][0]
+    customer = bearer(cohort["customers"][0])
+    await ping(rider)
+    first = await ready_order(drop={"lat": 28.61, "lng": 77.2})
+    await assign(first, rider)
+    await move_shop(client, cohort, 28.612)
+    second = await ready_order(drop={"lat": 28.609, "lng": 77.2})
+    await assign(second, rider)
+    await ping(rider, 28.612)
+    denied = await client.post(
+        f"/api/orders/{second['id']}/status", headers=bearer(rider), json={"status": "PICKED_UP"}
+    )
+    assert denied.status_code == 409 and denied.json()["error"]["code"] == "ROUTE_OUT_OF_ORDER"
+    detail = (await client.get("/api/orders/" + first["id"], headers=customer)).json()
+    # From B, travel B -> A -> B -> A, with two pickup waits and one handover.
+    assert detail["eta_seconds"] == 322
+    pipeline = Mock(wraps=state.redis.pipeline)
+    monkeypatch.setattr(state.redis, "pipeline", pipeline)
+    statements = []
+    event.listen(
+        state.db.engine.sync_engine, "before_cursor_execute", lambda *args: statements.append(args)
+    )
+    page = (await client.get("/api/orders", headers=customer)).json()["items"]
+    assert detail in page and len(page) == 2
+    pipeline.assert_called_once()
+    assert len(statements) == 2  # Page plus pickup decisions. Both partners are already present.
+    item = (await client.get("/api/orders?limit=1", headers=customer)).json()["items"][0]
+    assert item == page[0]
+
+
+async def test_batch_keeps_offered_surge_radius(client, cohort, ready_order, assign, state, ping):
+    state.settings.surge_enabled = state.settings.batching_enabled = True
+    rider = cohort["riders"][0]
+    await move_shop(client, cohort, 24.11)
+    await ping(rider, 24.165)
+    orders = [await ready_order(drop={"lat": 24.11, "lng": 77.2}) for _ in range(3)]
+    try:
+        await assign(orders[0], rider)
+        await assign(orders[1], rider)
+        result = await client.get("/api/orders/" + orders[1]["id"], headers=bearer(rider))
+        assert result.json()["batched"]
+    finally:
+        for order in orders:
+            await client.post(
+                f"/api/orders/{order['id']}/status",
+                headers=bearer(cohort["restaurants"][0]),
+                json={"status": "CANCELLED"},
+            )
 
 
 async def test_rate_bucket_refills(client, clock, cohort, state):
@@ -102,6 +173,7 @@ async def test_batched_delivery_and_reviews(client, state, cohort, ready_order, 
     assert (await state.db.transaction(invariants))["violations"] == 0
     assert (await review(target_id=second["id"])).status_code == 422
     assert (await review(stars=True)).status_code == 422
+    assert (await review(comment="bad\0text")).status_code == 422
     responses = await asyncio.gather(review(), review())
     assert sorted(r.status_code for r in responses) == [201, 409]
     assert (await review("restaurant", stars=4)).status_code == 201

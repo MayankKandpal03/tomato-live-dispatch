@@ -96,10 +96,10 @@ async def window(
     return priority
 
 
-async def consume(db: Database, redis: Redis, clock: Clock, settings: Settings) -> None:
+async def consume(db: Database, redis: Redis, clock: Clock, settings: Settings) -> bool:
     proposals: dict[UUID, routing.Proposal] = {}
 
-    async def process(message: bytes, fields: dict[bytes, bytes]) -> None:
+    async def process(message: bytes, fields: dict[bytes, bytes]) -> bool:
         try:
             uid = UUID(fields[b"order_id"].decode())
             await dispatch(
@@ -109,11 +109,14 @@ async def consume(db: Database, redis: Redis, clock: Clock, settings: Settings) 
             logger.error("dispatch_failed", error=type(exc).__name__)
             info = await redis.xpending_range(STREAM, GROUP, message, message, 1)
             if not info or int(info[0]["times_delivered"]) < 5:
-                return
+                return False
             await redis.xadd(
                 STREAM + ":dlq", {"message_id": message, "reason": type(exc).__name__}, maxlen=1000
             )
+            await redis.xack(STREAM, GROUP, message)
+            return False
         await redis.xack(STREAM, GROUP, message)
+        return True
 
     try:
         count = settings.worker_concurrency
@@ -124,7 +127,8 @@ async def consume(db: Database, redis: Redis, clock: Clock, settings: Settings) 
                 GROUP, CONSUMER, {STREAM: ">"}, count=count, block=500
             )
             if not rows:
-                return
+                # The retry delay is longer than the heartbeat TTL.
+                return not await redis.xpending_range(STREAM, GROUP, "-", "+", 1)
             messages = rows[0][1]
         if settings.surge_enabled:
             try:
@@ -132,10 +136,10 @@ async def consume(db: Database, redis: Redis, clock: Clock, settings: Settings) 
             except (ValueError, KeyError, TypeError):
                 # Malformed rows must still reach the dead-letter handler.
                 pass
-            for message, fields in messages:
-                await process(message, fields)
-            return
-        await asyncio.gather(*(process(msg, fields) for msg, fields in messages))
+            outcomes = [await process(message, fields) for message, fields in messages]
+        else:
+            outcomes = await asyncio.gather(*(process(msg, fields) for msg, fields in messages))
+        return all(outcomes)
     except ResponseError as exc:
         if "NOGROUP" not in str(exc):
             raise
@@ -144,3 +148,4 @@ async def consume(db: Database, redis: Redis, clock: Clock, settings: Settings) 
         except ResponseError as conflict:
             if "BUSYGROUP" not in str(conflict):
                 raise
+        return False

@@ -68,7 +68,7 @@ async def respond(
         if action == OfferStatus.ACCEPTED and initial.status == OfferStatus.PENDING:
             proposed = initial.partner_id
             if proposed and settings and settings.batching_enabled and redis and clock:
-                sample = await comparison(db, redis, snapshot, actor.id, clock.now(), settings)
+                sample = await comparison(db, redis, snapshot, initial, clock.now(), settings)
     if order_id is None:
         raise AppError("NOT_FOUND", 404, "Offer not found")
 

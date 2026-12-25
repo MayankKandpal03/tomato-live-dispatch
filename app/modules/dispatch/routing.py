@@ -13,6 +13,7 @@ from app.core.db import Database
 from app.core.geo import distance_m
 from app.modules.auth.schemas import Point
 from app.modules.dispatch import repository
+from app.modules.dispatch.models import Offer
 from app.modules.orders.models import Order, Status
 from app.modules.riders.location_store import nearby, position
 from app.modules.riders.schemas import Nearby, Position
@@ -84,17 +85,16 @@ async def ranked(
 
 
 async def comparison(
-    db: Database, redis: Redis, order: Order, rider: UUID, now: datetime, settings: Settings
+    db: Database, redis: Redis, order: Order, offer: Offer, now: datetime, settings: Settings
 ) -> Position | None:
+    radius = await db.transaction(
+        lambda s: repository.offered_radius(s, offer, settings.dispatch_radius_km * 1000)
+    )
     try:
-        sample = await position(redis, rider, now, settings.rider_offline_seconds)
+        sample = await position(redis, offer.rider_id, now, settings.rider_offline_seconds)
         if not sample or not sample.seen_at:
             return None
         metres = distance_m(sample.point, pickup(order))
-        radius = settings.dispatch_radius_km * 1000
-        if metres > radius and settings.surge_enabled:
-            if await zone(db, redis, order, now, settings) == "surge":
-                radius = max(radius, 8000)
         if metres > radius:
             return None
         # The pending offer already occupies the proposed rider's slot.

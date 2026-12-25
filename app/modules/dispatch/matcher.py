@@ -84,6 +84,7 @@ async def dispatch(
             offer_id=str(offer.id),
             expires_at=offer.expires_at.isoformat(),
             zone=level,
+            radius_m=radius,
             seconds=max(0, (now - order.ready_at).total_seconds()) if order.ready_at else 0,
         )
         return True
