@@ -50,7 +50,9 @@ function renderFrame(frame) {
   el('updated').textContent = frame.rider
     ? 'Last position at ' + new Date(frame.rider.ts * 1000).toLocaleTimeString()
     : ''
-  el('connection').textContent = frame.offline
+  el('connection').textContent = frame.offline === null
+    ? 'Position unavailable'
+    : frame.offline
     ? 'Rider offline · last known position'
     : frame.stale ? 'Position delayed · last known position' : 'Live updates connected'
 }

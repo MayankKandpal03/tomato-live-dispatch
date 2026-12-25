@@ -36,7 +36,7 @@ from app.modules.orders.schemas import (
 from app.modules.orders.state_machine import authorize, visible
 from app.modules.payments.repository import refund_original
 from app.modules.restaurants.service import restaurant
-from app.modules.riders.location_store import position
+from app.modules.riders.location_store import positions
 from app.modules.riders.schemas import Position
 
 
@@ -81,6 +81,7 @@ def view(
     receipt: bool = False,
     sample: Position | None = None,
     partner: Order | None = None,
+    first_pickup: UUID | None = None,
 ) -> OrderView:
     result = OrderView.model_validate(
         {
@@ -108,26 +109,61 @@ def view(
             )
         )
         point = sample.point if sample and not result.stale else None
-        result.eta_seconds = eta(result, now, settings, point, partner)
+        result.eta_seconds = eta(result, now, settings, point, partner, first_pickup)
         if result.eta_seconds is not None:
             result.eta_at = now + timedelta(seconds=result.eta_seconds)
     return result
 
 
-# FIXED: Read location and the other stop outside the order transaction.
-async def current(state: State, order: Order) -> tuple[OrderView, Position | None]:
+type LiveOrder = tuple[OrderView, Position | None, bool | None]
+
+
+async def live_orders(state: State, rows: list[Order]) -> list[LiveOrder]:
     now = state.clock.now()
-    sample = partner = None
-    if order.rider_id and order.status in (Status.READY, Status.PICKED_UP):
-        try:
-            sample = await position(
-                state.redis, order.rider_id, now, state.settings.rider_offline_seconds
-            )
-        except RedisError:
-            pass
-        if order.batched_with:
-            partner = await state.db.transaction(lambda s: repository.get(s, order.batched_with))
-    return view(order, now, state.settings, sample=sample, partner=partner), sample
+    active = {
+        o.id: o.rider_id
+        for o in rows
+        if o.rider_id and o.status in (Status.READY, Status.PICKED_UP)
+    }
+    try:
+        samples = await positions(
+            state.redis, set(active.values()), now, state.settings.rider_offline_seconds
+        )
+    except RedisError:
+        samples = None
+
+    partners = {o.id: o.batched_with for o in rows if o.id in active and o.batched_with}
+    known = {o.id: o for o in rows}
+    missing = list(set(partners.values()) - known.keys())
+    if missing:
+        known.update(await state.db.transaction(lambda s: repository.by_ids(s, missing)))
+    paired = [o.id for o in rows if o.id in partners and o.status == Status.READY]
+    first: dict[UUID, UUID] = {}
+    if paired:
+        first = await state.db.transaction(lambda s: repository.first_pickups(s, paired))
+
+    result = []
+    for order in rows:
+        sample = None
+        offline: bool | None = False
+        if order.id in active:
+            sample = samples.get(active[order.id]) if samples is not None else None
+            offline = (not sample or not sample.seen_at) if samples is not None else None
+        partner = known.get(partners[order.id]) if order.id in partners else None
+        item = view(
+            order,
+            now,
+            state.settings,
+            sample=sample,
+            partner=partner,
+            first_pickup=first.get(order.id),
+        )
+        result.append((item, sample, offline))
+    return result
+
+
+async def current(state: State, order: Order) -> LiveOrder:
+    return (await live_orders(state, [order]))[0]
 
 
 async def create(
@@ -203,9 +239,8 @@ async def listing(
     if len(rows) > limit:
         last = rows[limit - 1]
         next_cursor = f"{last.created_at.isoformat()}|{last.id}"
-    return OrderPage(
-        items=[(await current(state, o))[0] for o in rows[:limit]], next_cursor=next_cursor
-    )
+    items = await live_orders(state, rows[:limit])
+    return OrderPage(items=[item for item, _, _ in items], next_cursor=next_cursor)
 
 
 async def change(
@@ -222,7 +257,8 @@ async def change(
     # FIXED: Enforce the same pickup and drop sequence promised to both customers.
     if partner and order.batched_with == partner.id:
         if target == Status.PICKED_UP and partner.status == Status.READY:
-            if await repository.first_pickup(db, order.id) == partner.id:
+            first = await repository.first_pickups(db, [order.id])
+            if first.get(order.id) == partner.id:
                 raise AppError("ROUTE_OUT_OF_ORDER", 409, "Collect the other order first")
         if target == Status.DELIVERED and (order.batch_last or partner.status != Status.PICKED_UP):
             raise AppError("ROUTE_OUT_OF_ORDER", 409, "Complete the earlier stop first")

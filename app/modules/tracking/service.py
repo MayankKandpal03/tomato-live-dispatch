@@ -45,7 +45,7 @@ async def frames(state: State, order: Order, actor: Actor) -> AsyncGenerator[Fra
                 keys.add(str(rider))
             for key in keys:
                 hub.watchers[key].add(event)
-            view, sample = await orders.current(state, order)
+            view, sample, offline = await orders.current(state, order)
             current = await hub.latest(uid)
             if current is None:
                 yield "error", {"code": "SERVICE_UNAVAILABLE"}
@@ -65,7 +65,7 @@ async def frames(state: State, order: Order, actor: Actor) -> AsyncGenerator[Fra
                 "drop": view.drop.model_dump(),
                 "rider": None,
                 "stale": view.stale,
-                "offline": bool(rider and not terminal and (not sample or not sample.seen_at)),
+                "offline": offline,
                 "eta_seconds": view.eta_seconds,
                 "eta_at": view.eta_at.isoformat() if view.eta_at else None,
             }

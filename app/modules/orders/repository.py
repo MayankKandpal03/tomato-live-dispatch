@@ -4,7 +4,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import delete, select, tuple_
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -70,6 +70,11 @@ async def record(
 async def get(db: AsyncSession, uid: UUID, *, lock: bool = False) -> Order | None:
     # Lock orders before offers and riders to serialize competing state changes.
     return await db.get(Order, uid, with_for_update=lock, populate_existing=lock)
+
+
+async def by_ids(db: AsyncSession, ids: list[UUID]) -> dict[UUID, Order]:
+    rows = await db.scalars(select(Order).where(Order.id.in_(ids)))
+    return {row.id: row for row in rows}
 
 
 async def listing(
@@ -144,14 +149,14 @@ async def flag_offline(db: AsyncSession, previous: Order, now: datetime) -> None
 
 
 # ADDED: The paired orders share one immutable pickup decision.
-async def first_pickup(db: AsyncSession, uid: UUID) -> UUID | None:
-    event = await db.scalar(
+async def first_pickups(db: AsyncSession, ids: list[UUID]) -> dict[UUID, UUID]:
+    events = await db.scalars(
         select(OrderEvent)
-        .where(OrderEvent.order_id == uid, OrderEvent.type.in_(["BATCHED", "ASSIGNED"]))
-        .order_by(OrderEvent.id.desc())
-        .limit(1)
+        .where(OrderEvent.order_id.in_(ids), OrderEvent.type.in_(["BATCHED", "ASSIGNED"]))
+        .ext(distinct_on(OrderEvent.order_id))
+        .order_by(OrderEvent.order_id, OrderEvent.id.desc())
     )
-    return UUID(event.data["first_pickup"]) if event and event.data.get("first_pickup") else None
+    return {e.order_id: UUID(e.data["first_pickup"]) for e in events if e.data.get("first_pickup")}
 
 
 # FIXED: The caller holds the order lock. An offer ends a continuous shortage.

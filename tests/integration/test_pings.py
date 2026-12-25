@@ -9,6 +9,18 @@ from app.modules.riders import location_store
 from app.modules.riders.jobs import expire_riders
 
 
+async def test_ping_publishes_only_in_its_database(state, cohort, ping):
+    rider = cohort["riders"][0]
+    db = state.redis.connection_pool.connection_kwargs["db"]
+    async with state.redis.pubsub() as bus:
+        await bus.subscribe(f"evt:tracking:{db}")
+        assert (await bus.get_message(timeout=1))["type"] == "subscribe"
+        await ping(rider)
+        message = await bus.get_message(timeout=1)
+        assert message["channel"] == f"evt:tracking:{db}".encode()
+        assert message["data"] == rider["id"].encode()
+
+
 async def test_location_access_and_sql(client, state, cohort, ping):
     first, second, _ = cohort["riders"]
     path = f"/api/riders/{first['id']}/location"
@@ -47,3 +59,25 @@ async def test_late_ping_silence_and_return(state, clock, cohort, ping):
     assert (await location_store.position(state.redis, uid, clock.now(), 60)).seen_at is None
     await ping(first, 2, 1, ts=300)
     assert (await location_store.position(state.redis, uid, clock.now(), 60)).point == origin
+
+
+async def test_nearby_cannot_combine_old_coordinates_and_a_new_ping(
+    state, clock, cohort, ping, monkeypatch
+):
+    moving, close, _ = cohort["riders"]
+    await ping(moving)
+    clock.advance(61)
+    await ping(close, 28.62)
+    execute = state.redis.execute_command
+
+    async def interleave(*args, **kwargs):
+        result = await execute(*args, **kwargs)
+        monkeypatch.setattr(state.redis, "execute_command", execute)
+        await ping(moving, 28.72)
+        return result
+
+    monkeypatch.setattr(state.redis, "execute_command", interleave)
+    hits = await location_store.nearby(
+        state.redis, Point(lat=28.61, lng=77.2), 5000, 50, clock.now(), 60
+    )
+    assert [str(hit.rider_id) for hit in hits] == [close["id"]]

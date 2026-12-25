@@ -1,10 +1,10 @@
 # ADDED: A late sample renews presence without moving the rider backwards.
 from datetime import UTC, datetime
-from typing import cast
 from uuid import UUID
 
 from redis.asyncio import Redis
 
+from app.core.redis import tracking_channel
 from app.modules.auth.schemas import Point
 from app.modules.riders.schemas import Nearby, Ping, Position
 
@@ -24,8 +24,17 @@ end
 redis.call('EXPIRE', KEYS[3], 86400)
 redis.call('GEOADD', KEYS[1], lng, lat, rider)
 redis.call('ZADD', KEYS[2], 'GT', now, rider)
-redis.call('PUBLISH', 'evt:tracking', rider)
+redis.call('PUBLISH', ARGV[6], rider)
 return changed
+"""
+# Read coordinates and presence together so a new ping cannot revive old coordinates.
+NEARBY = """
+local rows = redis.call('GEOSEARCH', KEYS[1], 'FROMLONLAT', ARGV[1], ARGV[2],
+    'BYRADIUS', ARGV[3], 'm', 'ASC', 'COUNT', ARGV[4], 'WITHDIST')
+for _, row in ipairs(rows) do
+    row[3] = redis.call('ZSCORE', KEYS[2], row[1])
+end
+return rows
 """
 SWEEP = """
 local ids = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', ARGV[1], 'LIMIT', 0, 200)
@@ -50,24 +59,38 @@ async def store(redis: Redis, uid: UUID, data: Ping, now: datetime) -> bool:
             data.lng,
             data.ts if data.ts is not None else "",
             now.timestamp(),
+            tracking_channel(redis),
         )
     )
 
 
 async def position(redis: Redis, uid: UUID, now: datetime, offline_seconds: int) -> Position | None:
+    return (await positions(redis, {uid}, now, offline_seconds)).get(uid)
+
+
+async def positions(
+    redis: Redis, ids: set[UUID], now: datetime, offline_seconds: int
+) -> dict[UUID, Position]:
+    if not ids:
+        return {}
+    riders = list(ids)
     async with redis.pipeline() as pipe:
-        pipe.hmget(f"rider:{uid}:loc", ["lat", "lng", "observed"])
-        pipe.zscore(SEEN, str(uid))
-        (lat, lng, observed), seen = await pipe.execute()
-    if observed is None:
-        return None
-    return Position(
-        point=Point(lat=float(lat), lng=float(lng)),
-        observed_at=datetime.fromtimestamp(float(observed), UTC),
-        seen_at=datetime.fromtimestamp(seen, UTC)
-        if seen and seen > now.timestamp() - offline_seconds
-        else None,
-    )
+        for uid in riders:
+            pipe.hmget(f"rider:{uid}:loc", ["lat", "lng", "observed"])
+        pipe.zmscore(SEEN, [str(uid) for uid in riders])
+        rows = await pipe.execute()
+    scores = rows.pop()
+    return {
+        uid: Position(
+            point=Point(lat=float(lat), lng=float(lng)),
+            observed_at=datetime.fromtimestamp(float(observed), UTC),
+            seen_at=datetime.fromtimestamp(seen, UTC)
+            if seen is not None and seen > now.timestamp() - offline_seconds
+            else None,
+        )
+        for uid, (lat, lng, observed), seen in zip(riders, rows, scores, strict=True)
+        if observed is not None
+    }
 
 
 async def nearby(
@@ -75,30 +98,15 @@ async def nearby(
 ) -> list[Nearby]:
     count = limit
     while True:
-        rows = cast(
-            list[tuple[str, float]],
-            await redis.geosearch(
-                GEO,
-                longitude=origin.lng,
-                latitude=origin.lat,
-                radius=radius,
-                unit="m",
-                sort="ASC",
-                count=count,
-                withdist=True,
-            ),
-        )
-        if not rows:
-            return []
-        scores = await redis.zmscore(SEEN, [row[0] for row in rows])
+        rows = await redis.eval(NEARBY, 2, GEO, SEEN, origin.lng, origin.lat, radius, count)
         hits = [
             Nearby(
-                rider_id=uid,
-                metres=distance,
-                expires_at=datetime.fromtimestamp(seen + offline_seconds, UTC),
+                rider_id=UUID(uid.decode()),
+                metres=float(distance),
+                expires_at=datetime.fromtimestamp(float(seen) + offline_seconds, UTC),
             )
-            for (uid, distance), seen in zip(rows, scores, strict=True)
-            if seen is not None and seen > now.timestamp() - offline_seconds
+            for uid, distance, seen in rows
+            if seen is not None and float(seen) > now.timestamp() - offline_seconds
         ]
         if len(hits) >= limit or len(rows) < count:
             return hits[:limit]

@@ -1,6 +1,7 @@
 # ADDED: Keep the restaurant promise fixed while recalculating live arrival estimates.
 from datetime import datetime
 from math import ceil
+from uuid import UUID
 
 from app.core.config import Settings
 from app.core.geo import distance_m
@@ -16,6 +17,7 @@ def eta(
     settings: Settings,
     position: Point | None = None,
     partner: Order | None = None,
+    first_pickup: UUID | None = None,
 ) -> int | None:
     if order.status in (Status.CANCELLED, Status.DELIVERED):
         return None
@@ -30,8 +32,8 @@ def eta(
             pickups.append(order.pickup)
         if partner.status == Status.READY:
             pickups.append(pickup(partner))
-        if position:
-            pickups.sort(key=lambda point: distance_m(position, point))
+        if first_pickup == partner.id:
+            pickups.reverse()
         origin = position or (pickups[0] if pickups else order.pickup)
         seconds = 0.0 if position or not pickups else float(settings.first_mile_seconds)
         for stop in pickups:

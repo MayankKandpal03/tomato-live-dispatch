@@ -161,3 +161,30 @@ async def test_status_burst(client, state, cohort, place, pay):
         name, frame = await asyncio.wait_for(anext(stream), 6)
         assert (name, frame["status"]) == ("status", status)
     await stream.aclose()
+
+
+async def test_store_failure_is_not_rider_silence(
+    state, client, clock, cohort, ready_order, assign, ping, monkeypatch
+):
+    from redis.exceptions import RedisError
+
+    rider = cohort["riders"][0]
+    order = await ready_order()
+    clock.advance(1800)
+    await ping(rider)
+    await assign(order, rider)
+
+    def unavailable():
+        raise RedisError("location read failed")
+
+    monkeypatch.setattr(state.redis, "pipeline", unavailable)
+    stream = await stream_for(state, cohort, order)
+    _, snapshot = await anext(stream)
+    await stream.aclose()
+    assert snapshot["offline"] is None and snapshot["stale"] and snapshot["rider"] is None
+    reply = await client.post(
+        "/api/support/ask",
+        headers=bearer(cohort["customers"][0]),
+        json={"order_id": order["id"], "question": "Why is it late?"},
+    )
+    assert reply.json()["delay_reason"] == "UNKNOWN"

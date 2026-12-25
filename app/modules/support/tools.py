@@ -25,8 +25,8 @@ class Tools:
         )
 
     async def get_rider_eta(self) -> None:
-        view, sample = await orders.current(self.state, self.order)
-        self.offline = bool(self.order.rider_id and (not sample or not sample.seen_at))
+        view, sample, offline = await orders.current(self.state, self.order)
+        self.offline = offline is True
         self.result.eta_seconds = view.eta_seconds
         if sample and not view.stale:
             self.result.rider = sample.point

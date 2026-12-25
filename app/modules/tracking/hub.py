@@ -12,22 +12,23 @@ from app.core import metrics
 from app.core.clock import Clock
 from app.core.db import Database
 from app.core.logging import logger
+from app.core.redis import tracking_channel
+from app.modules.orders import repository as orders
 from app.modules.orders.models import Order
 from app.modules.tracking import repository
-
-CHANNEL = "evt:tracking"
 
 
 async def relay(db: Database, redis: Redis, clock: Clock) -> None:
     events = await db.transaction(repository.unpublished)
     if not events:
         return
+    channel = tracking_channel(redis)
     async with redis.pipeline(transaction=False) as pipe:
         for item in events:
-            pipe.publish(CHANNEL, str(item.order_id))
+            pipe.publish(channel, str(item.order_id))
             if item.type.startswith("OFFER_") or item.type == "ASSIGNED":
                 pipe.publish(
-                    CHANNEL,
+                    channel,
                     json.dumps({"order_id": str(item.order_id), "type": item.type, **item.data}),
                 )
         await pipe.execute()
@@ -48,7 +49,7 @@ class Hub:
         while True:
             try:
                 async with self.redis.pubsub() as bus:
-                    await bus.subscribe(CHANNEL)
+                    await bus.subscribe(tracking_channel(self.redis))
                     while True:
                         message = await bus.get_message(timeout=1)
                         if not message or message["type"] != "message":
@@ -90,7 +91,7 @@ class Hub:
     async def flush(self) -> None:
         requests, self.waiting = self.waiting, defaultdict(list)
         try:
-            rows = await self.db.transaction(lambda s: repository.watched(s, list(requests)))
+            rows = await self.db.transaction(lambda s: orders.by_ids(s, list(requests)))
         except Exception as exc:
             logger.warning("tracking_read_failed", error=type(exc).__name__)
             rows = {}
