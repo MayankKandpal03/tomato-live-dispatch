@@ -17,7 +17,13 @@ from app.modules.riders.schemas import Nearby
 
 
 async def dispatch(
-    db: Database, redis: Redis, clock: Clock, settings: Settings, uid: UUID, attempt: int
+    db: Database,
+    redis: Redis,
+    clock: Clock,
+    settings: Settings,
+    uid: UUID,
+    attempt: int,
+    proposal: Nearby | None = None,
 ) -> None:
     snapshot = await db.transaction(lambda s: orders.get(s, uid))
     if not snapshot or not available(snapshot) or snapshot.dispatch_attempts != attempt:
@@ -76,9 +82,14 @@ async def dispatch(
             offer_id=str(offer.id),
             expires_at=offer.expires_at.isoformat(),
             zone=level,
+            seconds=max(0, (now - order.ready_at).total_seconds()) if order.ready_at else 0,
         )
         return True
 
+    # A lost window proposal falls back to the ordinary search and lock checks.
+    if proposal and proposal.metres <= radius and not settings.batching_enabled:
+        if await db.transaction(partial(try_offer, hit=proposal)):
+            return
     limit = 50
     while True:
         ranked, more = await routing.ranked(

@@ -19,13 +19,8 @@ async def scan(db: Database, redis: Redis, settings: Settings, now: datetime) ->
     cursor: UUID | None = None
     while page := await db.transaction(partial(repository.late_page, now=now, after=cursor)):
         ids = [order.id for order in page]
-        partners = [order.batched_with for order in page if order.batched_with]
         outcomes = await db.transaction(partial(repository.outcomes, ids=ids))
-        delivered = (
-            await db.transaction(partial(repository.earlier_drops, ids=partners))
-            if partners
-            else set()
-        )
+        delivered = await db.transaction(partial(repository.earlier_drops, ids=ids))
         seen = await redis.zmscore(SEEN, [str(o.rider_id) for o in page])
         rows = []
         for order, score in zip(page, seen, strict=True):
@@ -36,7 +31,7 @@ async def scan(db: Database, redis: Redis, settings: Settings, now: datetime) ->
                 settings,
                 *outcomes.get(order.id, (0, 0)),
                 offline,
-                order.batched_with in delivered,
+                order.id in delivered,
             )
             rows.append(
                 DelayReport(

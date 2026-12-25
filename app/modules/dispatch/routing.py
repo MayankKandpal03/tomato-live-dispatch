@@ -1,6 +1,8 @@
 # ADDED: Surge changes the search radius. Batch preferences never change capacity.
 import json
+from collections import Counter
 from datetime import datetime
+from functools import partial
 from uuid import UUID
 
 from redis.asyncio import Redis
@@ -76,7 +78,7 @@ async def ranked(
     )
     ordered = sorted(
         (h for h in page if h.rider_id in loads),
-        key=lambda h: (h.metres, loads[h.rider_id], h.rider_id),
+        key=lambda h: (h.metres, loads[h.rider_id][0], h.rider_id),
     )
     return ordered, len(hits) > limit
 
@@ -138,7 +140,9 @@ async def zone(db: Database, redis: Redis, order: Order, now: datetime, settings
         settings.rider_offline_seconds,
     )
     demand, slots = await db.transaction(
-        lambda s: repository.pressure(s, order.restaurant_id, [h.rider_id for h in hits])
+        lambda s: repository.pressure(
+            s, pickup(order), settings.dispatch_radius_km * 1000, [h.rider_id for h in hits]
+        )
     )
     ratio = demand / max(slots, 1)
     level = "surge" if ratio >= 1.5 else "busy" if ratio >= 0.8 else "normal"
@@ -159,23 +163,37 @@ async def zones(redis: Redis) -> list[dict[str, object]]:
     return [json.loads(value) for value in await redis.mget(keys) if value] if keys else []
 
 
-# ADDED: Rank simultaneous jobs in two-second waiting bands before writer contention.
-async def priority(
-    db: Database, redis: Redis, settings: Settings, now: datetime, uid: UUID
-) -> tuple[int, float, int, UUID]:
-    from app.modules.orders.repository import get
-
-    order = await db.transaction(lambda s: get(s, uid))
-    if not order or not order.ready_at or order.rider_id:
-        return (0, float("inf"), 0, uid)
-    hits = await nearby(redis, pickup(order), 8000, 100, now, settings.rider_offline_seconds)
-    loads = await db.transaction(
-        lambda s: repository.eligible(
-            s, uid, [h.rider_id for h in hits], settings.reoffer_cooldown_seconds
+# FIXED: Allocate shared slots across all zones, oldest waiting band first.
+async def match_window(
+    db: Database, redis: Redis, settings: Settings, now: datetime, orders: list[Order]
+) -> dict[UUID, Nearby]:
+    pairs = []
+    for order in orders:
+        if not order.ready_at:
+            continue
+        level = await zone(db, redis, order, now, settings)
+        radius = settings.dispatch_radius_km * 1000
+        if level == "surge":
+            radius = max(radius, 8000)
+        hits = await nearby(redis, pickup(order), radius, 5000, now, settings.rider_offline_seconds)
+        loads = await db.transaction(
+            partial(
+                repository.eligible,
+                uid=order.id,
+                riders=[h.rider_id for h in hits],
+                cooldown=settings.reoffer_cooldown_seconds,
+            )
         )
-    )
-    distance, load = min(
-        ((h.metres, loads[h.rider_id]) for h in hits if h.rider_id in loads),
-        default=(float("inf"), 0),
-    )
-    return (-int((now - order.ready_at).total_seconds() // 2), distance, load, uid)
+        band = -int((now - order.ready_at).total_seconds() // 2)
+        for h in hits:
+            if h.rider_id in loads:
+                load, slots = loads[h.rider_id]
+                pairs.append((band, h.metres, load, h.rider_id, order.id, slots, h))
+    used: Counter[UUID] = Counter()
+    selected: dict[UUID, Nearby] = {}
+    for _, _, _, rider, uid, slots, hit in sorted(pairs):
+        if uid not in selected and used[rider] < slots:
+            selected[uid] = hit
+            used[rider] += 1
+    # Commit proposals in greedy order. The matcher rechecks actual slots after every write.
+    return selected

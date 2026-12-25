@@ -14,6 +14,11 @@ from app.modules.tracking.hub import relay
 
 
 async def test_live_order_and_privacy(client, state, cohort, ready_order, ping):
+    # FIXED: Earlier test cohorts can leave more than one outbox page.
+    from app.modules.tracking.repository import unpublished
+
+    while await state.db.transaction(unpublished):
+        await relay(state.db, state.redis, state.clock)
     order = await ready_order()
     uid = UUID(order["id"])
     owner, other = cohort["customers"]

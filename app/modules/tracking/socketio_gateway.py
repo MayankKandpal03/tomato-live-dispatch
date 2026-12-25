@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from pydantic import ValidationError
 
 from app.core.errors import AppError
+from app.core.metrics import connections
 from app.core.rate_limit import take
 from app.core.security import decode
 from app.modules.auth.models import Role
@@ -55,10 +56,11 @@ def install(app: FastAPI) -> None:
                 task.cancel()
 
     async def forward(sid: str, order: Order, actor: Actor) -> None:
-        async with aclosing(frames(state, order, actor)) as events:
-            async for name, data in events:
-                if name != "heartbeat":
-                    await server.emit("order:" + name, data, to=sid)
+        with connections.labels("socketio").track_inprogress():
+            async with aclosing(frames(state, order, actor)) as events:
+                async for name, data in events:
+                    if name != "heartbeat":
+                        await server.emit("order:" + name, data, to=sid)
 
     async def subscribe(sid: str, data: Any) -> dict[str, bool]:
         try:

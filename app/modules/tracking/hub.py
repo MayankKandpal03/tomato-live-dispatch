@@ -8,6 +8,7 @@ from uuid import UUID
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from app.core import metrics
 from app.core.clock import Clock
 from app.core.db import Database
 from app.core.logging import logger
@@ -24,7 +25,7 @@ async def relay(db: Database, redis: Redis, clock: Clock) -> None:
     async with redis.pipeline(transaction=False) as pipe:
         for item in events:
             pipe.publish(CHANNEL, str(item.order_id))
-            if item.type.startswith("OFFER_"):
+            if item.type.startswith("OFFER_") or item.type == "ASSIGNED":
                 pipe.publish(
                     CHANNEL,
                     json.dumps({"order_id": str(item.order_id), "type": item.type, **item.data}),
@@ -54,7 +55,20 @@ class Hub:
                             continue
                         key = message["data"].decode()
                         if key.startswith("{"):
-                            await self.notify(json.loads(key))
+                            data = json.loads(key)
+                            kind = data["type"]
+                            metrics.offers.labels(
+                                "ACCEPTED" if kind == "ASSIGNED" else kind.removeprefix("OFFER_")
+                            ).inc()
+                            if "seconds" in data:
+                                timing = (
+                                    metrics.accept_time
+                                    if kind == "ASSIGNED"
+                                    else metrics.ready_time
+                                )
+                                timing.observe(data["seconds"])
+                            if kind != "ASSIGNED":
+                                await self.notify(data)
                             continue
                         for event in self.watchers.get(key, ()):
                             event.set()

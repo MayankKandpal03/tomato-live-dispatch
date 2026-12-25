@@ -82,7 +82,9 @@ async def release(tmp_path: Path) -> AsyncIterator[Release]:
     )
     stack = Release(override)
     try:
-        await stack.compose("up", "-d", "--build", "--wait", "--wait-timeout", "60", "api")
+        await stack.compose(
+            "up", "-d", "--build", "--wait", "--wait-timeout", "60", "api", "worker"
+        )
         yield stack
     finally:
         await stack.compose("down", "--volumes", "--rmi", "local")
@@ -93,4 +95,16 @@ async def test_restart(release: Release) -> None:
     rev = await release.revision()
     await release.restart("api")
     assert rev.endswith("(head)") and await release.revision() == rev
+    assert await release.status("/ready") == 200
+    await release.compose("stop", "worker")
+    address = await release.compose("port", "api", "8000")
+    async with (
+        httpx.AsyncClient(base_url="http://" + address, trust_env=False) as client,
+        asyncio.timeout(18),
+    ):
+        while (await client.get("/ready")).status_code == 200:  # noqa: ASYNC110
+            await asyncio.sleep(0.5)
+        assert (await client.get("/ready")).status_code == 503
+        assert (await client.get("/health")).status_code == 200
+    await release.compose("start", "worker")
     assert await release.status("/ready") == 200

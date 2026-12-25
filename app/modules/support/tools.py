@@ -34,10 +34,8 @@ class Tools:
     async def get_delay_analysis(self) -> None:
         order = self.order
         offers = await self.state.db.transaction(lambda s: repository.outcomes(s, [order.id]))
-        other = order.batched_with
         detour = bool(
-            other
-            and await self.state.db.transaction(lambda s: repository.earlier_drops(s, [other]))
+            await self.state.db.transaction(lambda s: repository.earlier_drops(s, [order.id]))
         )
         failed, metres = offers.get(order.id, (0, 0))
         evidence = classify(

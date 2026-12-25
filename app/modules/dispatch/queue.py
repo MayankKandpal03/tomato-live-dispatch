@@ -1,5 +1,6 @@
 # ADDED: A failed wake-up is recovered from the durable due date.
 import asyncio
+from functools import partial
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -13,6 +14,9 @@ from app.core.logging import logger
 from app.modules.dispatch import repository, routing, service
 from app.modules.dispatch.matcher import dispatch
 from app.modules.dispatch.models import OfferStatus
+from app.modules.orders import repository as orders
+from app.modules.orders.models import Order
+from app.modules.riders.schemas import Nearby
 
 STREAM = "stream:dispatch"
 GROUP = "dispatchers"
@@ -42,11 +46,62 @@ async def expire(db: Database, redis: Redis) -> None:
             await enqueue(redis, uid, attempt)
 
 
+type Message = tuple[bytes, dict[bytes, bytes]]
+
+
+async def window(
+    db: Database, redis: Redis, clock: Clock, settings: Settings, messages: list[Message]
+) -> dict[UUID, Nearby]:
+    ready: dict[UUID, Order] = {}
+
+    async def inspect(rows: list[Message]) -> None:
+        for _, fields in rows:
+            uid = UUID(fields[b"order_id"].decode())
+            order = await db.transaction(partial(orders.get, uid=uid))
+            if (
+                order
+                and service.available(order)
+                and order.dispatch_attempts == int(fields[b"round_no"])
+            ):
+                ready[uid] = order
+
+    await inspect(messages)
+    for order in ready.values():
+        if await routing.zone(db, redis, order, clock.now(), settings) == "surge":
+            break
+    else:
+        return {}
+    deadline = asyncio.get_running_loop().time() + settings.surge_window_seconds
+    start = len(messages)
+    while len(messages) < settings.worker_concurrency:
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            break
+        extra: Any = await redis.xreadgroup(
+            GROUP,
+            CONSUMER,
+            {STREAM: ">"},
+            count=settings.worker_concurrency - len(messages),
+            block=max(1, min(500, int(remaining * 1000))),
+        )
+        if extra:
+            messages.extend(extra[0][1])
+    await inspect(messages[start:])
+    priority = await routing.match_window(db, redis, settings, clock.now(), list(ready.values()))
+    rank = {uid: i for i, uid in enumerate(priority)}
+    messages.sort(key=lambda row: rank.get(UUID(row[1][b"order_id"].decode()), len(rank)))
+    return priority
+
+
 async def consume(db: Database, redis: Redis, clock: Clock, settings: Settings) -> None:
+    proposals: dict[UUID, Nearby] = {}
+
     async def process(message: bytes, fields: dict[bytes, bytes]) -> None:
         try:
             uid = UUID(fields[b"order_id"].decode())
-            await dispatch(db, redis, clock, settings, uid, int(fields[b"round_no"]))
+            await dispatch(
+                db, redis, clock, settings, uid, int(fields[b"round_no"]), proposals.get(uid)
+            )
         except Exception as exc:
             logger.error("dispatch_failed", error=type(exc).__name__)
             info = await redis.xpending_range(STREAM, GROUP, message, message, 1)
@@ -68,24 +123,15 @@ async def consume(db: Database, redis: Redis, clock: Clock, settings: Settings) 
             if not rows:
                 return
             messages = rows[0][1]
-        if settings.surge_enabled and len(messages) > 1:
-            now = clock.now()
+        if settings.surge_enabled:
             try:
-                priorities = await asyncio.gather(
-                    *(
-                        routing.priority(
-                            db, redis, settings, now, UUID(fields[b"order_id"].decode())
-                        )
-                        for _, fields in messages
-                    )
-                )
+                proposals = await window(db, redis, clock, settings, messages)
             except (ValueError, KeyError, TypeError):
-                # Malformed rows must still pass through the normal dead-letter handler.
-                priorities = []
-            if priorities:
-                for _, (message, fields) in sorted(zip(priorities, messages, strict=True)):
-                    await process(message, fields)
-                return
+                # Malformed rows must still reach the dead-letter handler.
+                pass
+            for message, fields in messages:
+                await process(message, fields)
+            return
         await asyncio.gather(*(process(msg, fields) for msg, fields in messages))
     except ResponseError as exc:
         if "NOGROUP" not in str(exc):

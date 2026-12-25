@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from app.core.metrics import connections
 from app.core.security import decode, unauthenticated
 from app.modules.tracking.service import authorize, frames
 
@@ -38,13 +39,14 @@ async def track(
 
     async def stream() -> AsyncIterator[str]:
         sequence = 0
-        async with aclosing(frames(state, order, actor)) as events:
-            async for name, data in events:
-                if name == "heartbeat":
-                    yield ": keepalive\n\n"
-                    continue
-                sequence += 1
-                yield f"event: {name}\nid: {sequence}\ndata: {json.dumps(data)}\n\n"
+        with connections.labels("sse").track_inprogress():
+            async with aclosing(frames(state, order, actor)) as events:
+                async for name, data in events:
+                    if name == "heartbeat":
+                        yield ": keepalive\n\n"
+                        continue
+                    sequence += 1
+                    yield f"event: {name}\nid: {sequence}\ndata: {json.dumps(data)}\n\n"
 
     return StreamingResponse(
         stream(),

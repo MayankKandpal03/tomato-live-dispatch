@@ -19,7 +19,7 @@ bash scripts/check_release.sh http://localhost:8000
 
 Open [Tomato Live](http://localhost:8000/) for the role-based app or the [standalone map](http://localhost:8000/demo/) for read-only tracking. See the [local demo instructions](#interactive-delivery-demo) to try a full mock delivery.
 
-Open [Swagger UI](http://localhost:8000/docs) or download [OpenAPI](http://localhost:8000/openapi.json). [Health](http://localhost:8000/health) checks the process. [Readiness](http://localhost:8000/ready) also checks Redis and the PostgreSQL migration revision. [Metrics](http://localhost:8000/metrics) exposes Prometheus process counters.
+Open [Swagger UI](http://localhost:8000/docs) or download [OpenAPI](http://localhost:8000/openapi.json). [Health](http://localhost:8000/health) checks the process. [Readiness](http://localhost:8000/ready) checks the PostgreSQL migration revision, Redis and a dispatch heartbeat renewed after successful polls with a 12-second expiry. [Metrics](http://localhost:8000/metrics) exposes Prometheus counters for offer outcomes and support selection, active streams, latency histograms and Redis queue depth, pending messages and lag. Offer metrics reflect events observed by each gateway. Use the admin audit for authoritative counts.
 
 ```text
 localhost:8000 → Uvicorn / FastAPI → PostgreSQL 18
@@ -55,7 +55,7 @@ uv run pytest -q
 uv run pytest -q -m release tests/integration/test_release.py
 ```
 
-The default suite includes integration and race tests. It excludes `release` and external `live` checks. The release test builds a separate Compose project, verifies the non-root API process, restarts it and checks the migration head and readiness again.
+The default suite includes integration and race tests. It excludes `release` and external `live` checks. The release test builds a separate Compose project, verifies the non-root API process, restarts it, checks the migration head, stops the worker until readiness fails and checks recovery.
 
 For a public release, keep the host awake and forward only HTTPS traffic to the loopback API. Disable proxy access logs (for nginx, set `access_log off;` in the server block). Uvicorn access logging is disabled in the image. Keep both data ports private. Run `bash scripts/check_release.sh "$PUBLIC_URL"` with the HTTPS origin. The check requires direct 200 responses with valid probe, schema and Swagger content.
 
@@ -132,7 +132,7 @@ The worker relays committed updates. Pings publish a rider ID from Redis. Viewer
 
 ## Support
 
-`POST /api/support/ask` takes `{"question":"Why is my order late?","order_id":"…"}`. Customers may omit the ID to select their latest active order. Admins must supply it. The worker classifies delays after a five-minute grace period. Admins see counts and examples at `GET /api/admin/delays`.
+`POST /api/support/ask` takes `{"question":"Why is my order late?","order_id":"…"}`. Customers may omit the ID to select their latest active order. Admins must supply it. The worker classifies delays after a five-minute grace period and retains earlier batch drops as evidence. The service handles order questions in English, Hindi and Hinglish. Admins see counts and examples at `GET /api/admin/delays`.
 
 Without credentials the endpoint runs local order, ETA and delay tools and returns `fallback: true`. For optional [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/gpt-oss-20b/), set `LLM_PROVIDER=cloudflare`, `CLOUDFLARE_ACCOUNT_ID` and `LLM_API_KEY` privately. The adapter sends a generic intent and locale, validates tool calls and caches selections. Order data is always refreshed. A shared daily guard limits requests. Provider errors use the local path. Live inference needs a separate check with credentials.
 
@@ -152,7 +152,7 @@ Local Compose run with 300 orders arriving over 120 seconds, 100 riders and a fi
 ## Optional matching and reviews
 
 - `RATE_LIMIT_ENABLED=true` uses per-user Redis buckets and returns 429 with retry information. Payment callbacks are exempt.
-- `SURGE_ENABLED=true` compares waiting orders with nearby free slots, widens the radius to 8 km at a ratio of 1.5 and prioritizes waiting jobs by age and distance. View recent zones at `GET /api/admin/surge`. Prices and the acceptance deadline stay fixed.
+- `SURGE_ENABLED=true` counts waiting pickups and free slots within the same geographic radius. At a ratio of 1.5 it widens the search to 8 km and groups up to `WORKER_CONCURRENCY` jobs for at most `SURGE_WINDOW_SECONDS` (default 2). Older two-second waiting bands take priority. Matching shares capacity across zones and ranks pairs by distance, load and ID. View recent zones at `GET /api/admin/surge`. Prices and the acceptance deadline stay fixed.
 - `BATCHING_ENABLED=true` can pair a second order before pickup. Pickups must be within 300 m, drops within 1.5 km, projected detour at most six minutes and rider distance within 200 m of the closest eligible rider. Acceptance rechecks distance limits. Collect both orders in pickup order before delivering the first drop. Early stops return `409 ROUTE_OUT_OF_ORDER`. The stream reports `batched` and `stops_before_you`.
 - After delivery the customer may `POST /api/orders/{id}/reviews` once per party with `{"kind":"rider","stars":5,"comment":"On time"}` or kind `restaurant`. GET the same path for permitted feedback. Aggregate scores are available at `/api/restaurants/{id}/rating` and `/api/riders/{id}/rating`.
 

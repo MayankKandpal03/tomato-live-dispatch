@@ -87,7 +87,8 @@ async def behind_head(app: FastAPI) -> AsyncIterator[Schema]:
                 await connection.execute(DropSchema(name, cascade=True))
 
 
-async def test_revision_gate(api: AsyncClient, behind_head: Schema) -> None:
+async def test_revision_gate(api: AsyncClient, behind_head: Schema, app) -> None:
+    await app.state.redis.set("worker:dispatch", "ok", ex=30)
     assert (await api.get("/health")).status_code == 200
     assert (await api.get("/ready")).status_code == 503
     await behind_head.upgrade()
@@ -120,7 +121,8 @@ async def test_unavailable(api: AsyncClient, app: FastAPI, outage: str) -> None:
     }
 
 
-async def test_public_probes(api: AsyncClient, settings: Settings) -> None:
+async def test_public_probes(api: AsyncClient, settings: Settings, app) -> None:
+    await app.state.redis.set("worker:dispatch", "ok", ex=30)
     assert (await api.get("/ready")).status_code == 200
     assert (await api.get("/docs")).status_code == 200
     schema = await api.get("/openapi.json")
@@ -233,3 +235,21 @@ def test_shared_redis(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TEST_REDIS_URL", "redis://host/15?db=2")
     with pytest.raises(ValueError, match="Redis"):
         service_urls()
+
+
+async def test_worker_readiness(app, api):
+    await app.state.redis.delete("worker:dispatch")
+    assert (await api.get("/ready")).status_code == 503
+    await app.state.redis.set("worker:dispatch", "ok", ex=10)
+    assert (await api.get("/ready")).status_code == 200
+    body = (await api.get("/metrics")).text
+    for metric in (
+        "dispatch_pending",
+        "dispatch_lag",
+        "ready_to_offer_seconds",
+        "offer_to_accept_seconds",
+        "tracking_connections",
+        "support_answers_total",
+        "dispatch_offers_total",
+    ):
+        assert metric in body

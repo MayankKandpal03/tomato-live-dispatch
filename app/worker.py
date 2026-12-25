@@ -7,6 +7,7 @@ from app.core.clock import Clock
 from app.core.config import Settings
 from app.core.db import Database
 from app.core.logging import logger
+from app.core.probes import HEARTBEAT
 from app.core.redis import redis_client
 from app.modules.dispatch import queue
 from app.modules.orders.service import cleanup
@@ -35,9 +36,13 @@ async def run_worker(stop: asyncio.Event) -> None:
     clock = Clock()
     try:
         async with redis_client(settings) as redis, asyncio.TaskGroup() as jobs:
-            jobs.create_task(
-                periodic(stop, 0.01, lambda: queue.consume(db, redis, clock, settings))
-            )
+
+            async def consume() -> None:
+                await queue.consume(db, redis, clock, settings)
+                # FIXED: Renew only after a successful dispatch poll, including idle polls.
+                await redis.set(HEARTBEAT, "ok", ex=12)
+
+            jobs.create_task(periodic(stop, 0.01, consume))
             jobs.create_task(periodic(stop, 1, lambda: queue.expire(db, redis)))
             jobs.create_task(periodic(stop, 1, lambda: queue.reconcile(db, redis, clock)))
             jobs.create_task(periodic(stop, 0.3, lambda: relay(db, redis, clock)))

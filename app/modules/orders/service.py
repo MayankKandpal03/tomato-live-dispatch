@@ -274,7 +274,13 @@ async def transition(
                 partner.batch_last = False
             partner.version += 1
             partner.updated_at = now
-            await repository.record(session, partner, "ROUTE_UPDATED", now)
+            await repository.record(
+                session,
+                partner,
+                "ROUTE_UPDATED",
+                now,
+                earlier_drop=order.status == Status.DELIVERED,
+            )
         return order
 
     for _ in range(3):

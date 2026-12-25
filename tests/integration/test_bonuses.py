@@ -192,3 +192,102 @@ async def test_batch_delivery_order(client, state, cohort, ready_order, assign, 
     assert await stage(a, "DELIVERED") == 200
     assert await stage(b, "DELIVERED") == 200
     assert (await state.db.transaction(invariants))["violations"] == 0
+
+
+async def test_zone_counts_same_area(client, state, cohort, place, pay, ping, clock):
+    from app.modules.dispatch import routing
+    from app.modules.orders.models import Order
+
+    point = {"lat": 27.32, "lng": 77.2}
+    actors = (
+        await client.post(
+            "/api/eval/actors",
+            json={
+                "near": point,
+                "restaurants": 2,
+                "customers": 0,
+                "riders": 1,
+                "rider_capacity": 2,
+            },
+        )
+    ).json()
+    rider = actors["riders"][0]
+    await ping(rider, **point)
+    created = []
+    shops = actors["restaurants"]
+    for shop in [shops[0], shops[1], shops[1], shops[1]]:
+        item = await place(restaurant_id=shop["id"])
+        await pay(item)
+        for status in ("ACCEPTED", "READY"):
+            response = await client.post(
+                "/api/orders/" + item["id"] + "/status",
+                headers=bearer(shop),
+                json={"status": status},
+            )
+            assert response.status_code == 200
+        created.append((item, shop))
+        if shop == shops[0]:
+            uid = UUID(item["id"])
+    order = await state.db.transaction(lambda s: s.get(Order, uid))
+    assert await routing.zone(state.db, state.redis, order, clock.now(), state.settings) == "surge"
+    zone = next(z for z in await zones(state.redis) if z["restaurant_id"] == shops[0]["id"])
+    for item, shop in created:
+        await client.post(
+            "/api/orders/" + item["id"] + "/status",
+            headers=bearer(shop),
+            json={"status": "CANCELLED"},
+        )
+    await state.redis.zrem("riders:geo", rider["id"])
+    assert (zone["waiting"], zone["free_slots"]) == (4, 2)
+
+
+async def test_surge_waits_for_closer_order(client, state, cohort, ready_order, ping, monkeypatch):
+    from uuid import uuid4
+
+    from app.modules.dispatch import queue
+    from app.modules.orders.models import Order
+
+    state.settings.surge_enabled = True
+    monkeypatch.setattr(queue, "STREAM", "test:" + str(uuid4()))
+    rider = cohort["riders"][0]
+    await ping(rider)
+    orders = [await ready_order() for _ in range(3)]
+    async with state.db.sessions.begin() as session:
+        for i, o in enumerate(orders):
+            row = await session.get(Order, UUID(o["id"]))
+            row.pickup_lat = 28.61 + (0.015, 0.005, 0.001)[i]
+    await state.redis.delete(queue.STREAM)
+    await state.redis.xgroup_create(queue.STREAM, queue.GROUP, id="0", mkstream=True)
+
+    async def wake(o):
+        await queue.enqueue(state.redis, UUID(o["id"]), 0)
+
+    await wake(orders[0])
+    task = asyncio.create_task(queue.consume(state.db, state.redis, state.clock, state.settings))
+    await asyncio.sleep(0.08)
+    await wake(orders[1])
+    await wake(orders[2])
+    await task
+    result = await client.get("/api/riders/" + rider["id"] + "/offers", headers=bearer(rider))
+    assert [o["order_id"] for o in result.json()["offers"]] == [orders[2]["id"], orders[1]["id"]]
+    await state.redis.delete(queue.STREAM)
+
+
+async def test_completed_batch_evidence(client, state, cohort, ready_order, ping, clock, assign):
+    from app.modules.support import jobs, repository
+
+    state.settings.batching_enabled = True
+    rider = cohort["riders"][0]
+    await ping(rider)
+    a, b = await ready_order(), await ready_order()
+    for order in (a, b):
+        await assign(order, rider)
+    for o, status in ((a, "PICKED_UP"), (b, "PICKED_UP"), (a, "DELIVERED")):
+        res = await client.post(
+            "/api/orders/" + o["id"] + "/status", headers=bearer(rider), json={"status": status}
+        )
+        assert res.status_code == 200
+    clock.advance(3600)
+    await jobs.scan(state.db, state.redis, state.settings, clock.now())
+    rows = await state.db.transaction(lambda s: repository.summary(s, clock.now()))
+    assert "BATCH_DETOUR" in next(row.evidence for row in rows if str(row.order_id) == b["id"])

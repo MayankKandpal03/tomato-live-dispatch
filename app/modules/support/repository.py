@@ -56,11 +56,15 @@ async def late_page(db: AsyncSession, now: datetime, after: UUID | None) -> list
 
 
 async def earlier_drops(db: AsyncSession, ids: list[UUID]) -> set[UUID]:
-    return set(
-        await db.scalars(
-            select(Order.id).where(Order.id.in_(ids), Order.status == Status.DELIVERED)
+    # FIXED: The active pair link is cleared when the first customer receives the order.
+    rows = await db.scalars(
+        select(OrderEvent.order_id).where(
+            OrderEvent.order_id.in_(ids),
+            OrderEvent.type == "ROUTE_UPDATED",
+            OrderEvent.data["earlier_drop"].as_boolean().is_(True),
         )
     )
+    return set(rows)
 
 
 async def save(db: AsyncSession, rows: list[DelayReport]) -> None:

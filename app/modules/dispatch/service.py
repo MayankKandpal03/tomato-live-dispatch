@@ -152,6 +152,7 @@ async def respond(
             actor,
             rider_id=str(rider.id),
             offer_id=str(offer.id),
+            seconds=(now - offer.created_at).total_seconds(),
             **batch,
         )
         return target, None, result

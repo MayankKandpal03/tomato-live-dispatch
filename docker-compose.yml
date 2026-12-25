@@ -18,6 +18,7 @@ x-app: &app
     LOG_LEVEL: ${LOG_LEVEL:-INFO}
     RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
     SURGE_ENABLED: ${SURGE_ENABLED:-false}
+    SURGE_WINDOW_SECONDS: ${SURGE_WINDOW_SECONDS:-2}
     BATCHING_ENABLED: ${BATCHING_ENABLED:-false}
     BATCH_MAX_EXTRA_M: ${BATCH_MAX_EXTRA_M:-200}
     DB_POOL_SIZE: ${DB_POOL_SIZE:-20}
@@ -41,7 +42,10 @@ services:
     <<: *app
     command: ["python", "-m", "app.worker"]
     healthcheck:
-      disable: true
+      test: ["CMD", "python", "-c", "import os, redis, sys; sys.exit(not redis.Redis.from_url(os.environ['REDIS_URL']).exists('worker:dispatch'))"]
+      interval: 5s
+      timeout: 3s
+      retries: 4
     depends_on:
       migrate:
         condition: service_completed_successfully

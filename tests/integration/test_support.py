@@ -91,3 +91,24 @@ async def test_provider_tool_choice_refreshes_facts(client, state, cohort, place
                 ]
             }
         )
+
+
+async def test_language_and_unrelated_questions(client, cohort, ready_order, clock):
+    order = await ready_order()
+    clock.advance(3600)
+
+    async def ask(q):
+        result = await client.post(
+            "/api/support/ask",
+            headers=bearer(cohort["customers"][0]),
+            json={"question": q, "order_id": order["id"]},
+        )
+        return result.json()
+
+    for q in ("Why is the sky blue?", "Where is Japan?", "आज मौसम कैसा है?"):
+        result = await ask(q)
+        assert result["tools_used"] == [] and result["status"] is None
+    for q, word in (("मेरा ऑर्डर देर से क्यों है?", "राइडर"), ("Mera order late kyu hai?", "dhoond")):
+        result = await ask(q)
+        assert word in result["answer"]
+        assert result["status"] == "READY" and result["delay_reason"] == "NO_RIDER_AVAILABLE"

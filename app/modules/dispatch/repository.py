@@ -5,7 +5,9 @@ from uuid import UUID
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.geo import distance_m
 from app.modules.auth.models import Rider
+from app.modules.auth.schemas import Point
 from app.modules.dispatch.models import Offer, OfferStatus
 from app.modules.dispatch.schemas import OfferView, Pending
 from app.modules.orders.models import Order, PaymentStatus, Status
@@ -90,16 +92,16 @@ load = Rider.active_orders + Rider.reserved_slots
 
 async def eligible(
     db: AsyncSession, uid: UUID, riders: list[UUID], cooldown: int
-) -> dict[UUID, int]:
+) -> dict[UUID, tuple[int, int]]:
     recent = select(Offer.rider_id).where(
         Offer.order_id == uid, Offer.responded_at > func.now() - timedelta(seconds=cooldown)
     )
     rows = await db.execute(
-        select(Rider.id, load).where(
+        select(Rider.id, load, Rider.capacity - load).where(
             Rider.id.in_(riders), Rider.is_active, load < Rider.capacity, Rider.id.not_in(recent)
         )
     )
-    return {rider_id: count for rider_id, count in rows}
+    return {rider_id: (count, free) for rider_id, count, free in rows}
 
 
 async def reserve(db: AsyncSession, rider: UUID) -> bool:
@@ -121,16 +123,23 @@ async def locked_offer(db: AsyncSession, uid: UUID) -> Offer:
 
 
 # ADDED: Read load and proposed pairing before the final order, offer and rider locks.
-async def pressure(db: AsyncSession, shop: UUID, riders: list[UUID]) -> tuple[int, int]:
-    waiting = await db.scalar(
-        select(func.count())
-        .select_from(Order)
+async def pressure(
+    db: AsyncSession, origin: Point, radius: float, riders: list[UUID]
+) -> tuple[int, int]:
+    # FIXED: Count distinct pickup points in the same circle as rider supply.
+    rows = await db.execute(
+        select(Order.pickup_lat, Order.pickup_lng, func.count())
         .where(
-            Order.restaurant_id == shop,
             Order.status == Status.READY,
             Order.rider_id.is_(None),
             Order.next_dispatch_at.is_not(None),
+            Order.payment_status == PaymentStatus.PAID,
+            func.abs(Order.pickup_lat - origin.lat) <= radius / 110000,
         )
+        .group_by(Order.pickup_lat, Order.pickup_lng)
+    )
+    waiting = sum(
+        n for lat, lng, n in rows if distance_m(origin, Point(lat=lat, lng=lng)) <= radius
     )
     slots = await db.scalar(
         select(func.sum(Rider.capacity - load)).where(Rider.id.in_(riders), Rider.is_active)
