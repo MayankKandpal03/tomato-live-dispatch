@@ -112,3 +112,83 @@ async def test_language_and_unrelated_questions(client, cohort, ready_order, clo
         result = await ask(q)
         assert word in result["answer"]
         assert result["status"] == "READY" and result["delay_reason"] == "NO_RIDER_AVAILABLE"
+
+
+@pytest.mark.parametrize("outcome", ["ok", "timeout", "429", "401", "prose", "missing", "quota"])
+async def test_concurrent_provider_guard(client, state, cohort, place, monkeypatch, outcome):
+    import asyncio
+
+    from app.modules.support import repository
+
+    order = await place()
+    state.settings.llm_provider = "cloudflare"
+    state.settings.cloudflare_account_id = "b" * 32
+    state.settings.llm_api_key = SecretStr(str(uuid4()))
+    requests = []
+    reserved = []
+
+    async def reserve(session, day):
+        reserved.append(day)
+        return outcome != "quota"
+
+    monkeypatch.setattr(repository, "reserve", reserve)
+
+    async def handle(request):
+        requests.append(request)
+        await asyncio.sleep(0.04)
+        if outcome == "timeout":
+            await asyncio.sleep(1)
+        if outcome in ("429", "401"):
+            return httpx.Response(int(outcome), headers={"Retry-After": "120"})
+        call = {"function": {"name": "get_order", "arguments": "{}"}}
+        message = {"tool_calls": [call]}
+        if outcome == "prose":
+            message["content"] = "Delivered"
+        if outcome == "missing":
+            message = {}
+        return httpx.Response(
+            200, json={"choices": [{"message": message}], "usage": {"total_tokens": 90}}
+        )
+
+    if outcome == "timeout":
+        state.settings.support_llm_timeout_seconds = 0.25
+    original = httpx.AsyncClient
+    monkeypatch.setattr(
+        llm_client.httpx,
+        "AsyncClient",
+        lambda **kwargs: original(transport=httpx.MockTransport(handle)),
+    )
+
+    async def ask():
+        response = await client.post(
+            "/api/support/ask",
+            headers=bearer(cohort["customers"][0]),
+            json={"order_id": order["id"], "question": "Where is my order?"},
+        )
+        assert response.status_code == 200
+        result = response.json()
+        assert result["fallback"] == (outcome != "ok")
+        assert result["status"] == "PLACED" and "Delivered" not in result["answer"]
+
+    await asyncio.gather(*(ask() for _ in range(6)))
+    await ask()
+    assert len(requests) == (0 if outcome == "quota" else 1)
+    assert len(reserved) == 1
+    if outcome == "429":
+        assert state.llm.blocked_until - asyncio.get_running_loop().time() > 110
+
+
+async def test_provider_daily_limit(state):
+    from datetime import date
+
+    from app.modules.support.models import DailyUsage
+    from app.modules.support.repository import reserve
+
+    async with state.db.sessions() as session:
+        day = date(2050, 1, 1)
+        session.add(DailyUsage(day=day, reserved=7950000))
+        await session.flush()
+        assert await reserve(session, day)
+        assert not await reserve(session, day)
+        assert await reserve(session, date(2050, 1, 2))
+        # Session closes without committing any synthetic usage.
