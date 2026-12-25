@@ -31,6 +31,15 @@ async def test_contract(client, cohort):
     )
     stream = paths["/api/orders/{}/track"]["get"]
     assert stream["security"] and "text/event-stream" in stream["responses"]["200"]["content"]
+    for path in ("orders", "payments/webhook"):
+        errors = paths["/api/" + path]["post"]["responses"]
+        for status in ("422", "default"):
+            assert errors[status]["content"]["application/json"]["schema"]["$ref"].endswith(
+                "/ErrorResponse"
+            )
+    body = paths["/api/payments/webhook"]["post"]["requestBody"]["content"]["application/json"]
+    assert "data" in body["schema"]["required"]
+    assert set(body["schema"]["properties"]["data"]["required"]) == {"order_id", "amount"}
     result = await client.post("/api/payments/webhook", content=b"{}")
     assert result.status_code == 401 and result.json()["error"]["code"] == "INVALID_SIGNATURE"
     result = await client.post("/api/memberships/activate", headers=bearer(cohort["customers"][0]))

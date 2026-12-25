@@ -1,9 +1,10 @@
 from functools import partial
+from typing import Annotated
 from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, StringConstraints, model_validator
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
@@ -15,6 +16,8 @@ from app.core.errors import error_response, register_error_handlers
 from app.core.logging import configure_logging, logger
 
 MAX_BODY_BYTES = 256 * 1024
+# FIXED: PostgreSQL text and JSONB cannot store a NUL character.
+StoredText = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
 
 
 # ADDED: Only inspect decoded models, never parse raw webhook bytes for logging.

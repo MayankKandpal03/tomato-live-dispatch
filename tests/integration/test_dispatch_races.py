@@ -173,6 +173,10 @@ async def test_200_competing_transitions(client, cohort, state, fleet, expiry):
             result = await client.post(
                 f"/api/orders/{uid}/status", headers=bearer(actor), json={"status": status}
             )
+            # A rider racing their own acceptance may not own the order yet.
+            if status == "PICKED_UP" and result.status_code == 403:
+                assert result.json()["error"]["details"] == {}
+                return
             assert result.status_code in (200, 409)
 
         if expiry:

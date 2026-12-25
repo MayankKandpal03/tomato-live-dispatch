@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import AliasChoices, BaseModel, Field
 
-from app.core.middleware import RequestBody
+from app.core.middleware import RequestBody, StoredText
 from app.modules.auth.schemas import Name, Point
 from app.modules.orders.models import PaymentStatus, Status
 
@@ -27,8 +27,8 @@ class OrderInput(RequestBody):
     drop: Point | None = Field(
         None, validation_alias=AliasChoices("drop", "drop_location", "delivery_location")
     )
-    note: str | None = Field(None, max_length=500)
-    address: str | None = Field(None, max_length=500)
+    note: StoredText | None = Field(None, max_length=500)
+    address: StoredText | None = Field(None, max_length=500)
     expected_total: Amount | None = None
 
 
@@ -82,7 +82,7 @@ class OrderPage(BaseModel):
 
 class StatusInput(RequestBody):
     status: Status
-    reason: str | None = Field(None, max_length=500)
+    reason: StoredText | None = Field(None, max_length=500)
 
 
 class CancellationPolicy(BaseModel):

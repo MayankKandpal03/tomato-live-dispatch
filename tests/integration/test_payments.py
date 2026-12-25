@@ -23,6 +23,7 @@ async def test_replay_and_advance(place, pay, cohort, client):
     event = str(uuid4())
     assert (await pay(order, valid=False)).status_code == 401
     assert (await pay(order, age=301)).status_code == 401
+    assert (await pay(order, event_id="a\0b")).status_code == 422
     assert (await pay(order | {"id": str(uuid4())})).status_code == 404
     assert (await pay(order, event_id=event, amount=1)).status_code == 422
     results = await asyncio.gather(*(pay(order, event_id=event) for _ in range(20)))

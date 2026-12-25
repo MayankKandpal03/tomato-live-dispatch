@@ -22,11 +22,22 @@ outcomes = Counter("payment_events", "Verified payment outcomes", ["outcome"])
             "required": True,
             "content": {
                 "application/json": {
-                    "schema": Event.model_json_schema(),
+                    "schema": {
+                        "type": "object",
+                        "required": ["id", "type", "data"],
+                        "properties": {
+                            "id": Event.model_json_schema()["properties"]["id"],
+                            "type": {"type": "string", "const": "payment.succeeded"},
+                            "data": Charge.model_json_schema(),
+                        },
+                    },
                     "example": {
                         "id": "evt_1",
                         "type": "payment.succeeded",
-                        "data": {"order_id": "<uuid>", "amount": 36000},
+                        "data": {
+                            "order_id": "ea257914-d064-45b3-986f-18bd7d9ba437",
+                            "amount": 36000,
+                        },
                     },
                 }
             },

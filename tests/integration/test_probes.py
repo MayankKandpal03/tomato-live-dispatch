@@ -145,7 +145,7 @@ async def test_public_probes(api: AsyncClient, settings: Settings, app) -> None:
 
 async def test_session_per_task(app: FastAPI) -> None:
     async def read() -> AsyncSession:
-        async for session in app.state.db.session():
+        async with app.state.db.sessions() as session:
             result = await session.execute(
                 text(
                     "SELECT current_setting('statement_timeout'), current_setting('lock_timeout'), "

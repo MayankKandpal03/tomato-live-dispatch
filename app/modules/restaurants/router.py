@@ -15,7 +15,7 @@ async def restaurants(
     actor: CurrentUser,
     db: DB,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
 ) -> list[service.RestaurantInfo]:
     return await db.transaction(lambda s: service.listing(s, limit, offset))
 

@@ -5,13 +5,13 @@ from uuid import UUID
 
 from pydantic import BaseModel, EmailStr, Field, StringConstraints, field_validator, model_validator
 
-from app.core.middleware import RequestBody
+from app.core.middleware import RequestBody, StoredText
 from app.modules.auth.models import Role
 
 Latitude = Annotated[float, Field(ge=-85.05, le=85.05, allow_inf_nan=False, strict=True)]
 Longitude = Annotated[float, Field(ge=-180, le=180, allow_inf_nan=False, strict=True)]
 Capacity = Annotated[int, Field(ge=1, le=5, strict=True)]
-Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+Name = Annotated[StoredText, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 
 
 class Point(RequestBody):
@@ -37,7 +37,7 @@ class Register(Login):
     home_lng: Longitude | None = None
     lat: Latitude | None = None
     lng: Longitude | None = None
-    avg_prep_minutes: int = Field(default=15, gt=0, strict=True)
+    avg_prep_minutes: int = Field(default=15, gt=0, le=2**31 - 1, strict=True)
     capacity: Capacity = 2
 
     @model_validator(mode="after")

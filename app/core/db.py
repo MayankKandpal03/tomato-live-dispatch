@@ -1,6 +1,6 @@
 # ADDED: One engine per process, one session per operation or retry.
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from secrets import randbelow
 
 from alembic.runtime.migration import MigrationContext
@@ -38,10 +38,6 @@ class Database:
             },
         )
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
-
-    async def session(self) -> AsyncIterator[AsyncSession]:
-        async with self.sessions() as session:
-            yield session
 
     async def at_head(self, head: str) -> bool:
         async with self.engine.connect() as connection:

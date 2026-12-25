@@ -12,6 +12,7 @@ from app.core import metrics, probes
 from app.core.clock import Clock
 from app.core.config import Settings
 from app.core.db import Database
+from app.core.errors import ErrorResponse
 from app.core.middleware import install_http
 from app.core.redis import redis_client
 from app.modules.admin import router as admin
@@ -62,7 +63,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 # UPDATED: Keep mutable application state scoped to each app instance.
 def create_app(settings: Settings, clock: Clock) -> FastAPI:
-    app = FastAPI(title="Tomato Live", lifespan=lifespan)
+    app = FastAPI(
+        title="Tomato Live",
+        lifespan=lifespan,
+        responses={422: {"model": ErrorResponse}, "default": {"model": ErrorResponse}},
+    )
     app.state.settings = settings
     app.state.clock = clock
     install_http(app, settings)

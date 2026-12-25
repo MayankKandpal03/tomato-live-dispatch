@@ -3,9 +3,21 @@ from http import HTTPStatus
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
 from app.core.logging import logger
+
+
+class ErrorDetail(BaseModel):
+    code: str
+    message: str
+    details: dict[str, object]
+    request_id: str
+
+
+class ErrorResponse(BaseModel):
+    error: ErrorDetail
 
 
 # ADDED: Services supply only public messages and details.
@@ -71,8 +83,10 @@ def error_response(request_id: str, exc: Exception) -> JSONResponse:
         logger.error(
             "request_failed", request_id=request_id, status=status, error=type(exc).__name__
         )
-    error = {"code": code, "message": message, "details": details, "request_id": request_id}
-    response = JSONResponse({"error": error}, status_code=status, headers=headers)
+    error = ErrorDetail(code=code, message=message, details=details, request_id=request_id)
+    response = JSONResponse(
+        ErrorResponse(error=error).model_dump(mode="json"), status_code=status, headers=headers
+    )
     # FIXED: Response headers compare names case-insensitively.
     if status == 429 and "retry_after" in details:
         response.headers["Retry-After"] = str(details["retry_after"])

@@ -7,6 +7,48 @@ from conftest import bearer
 from app.modules.orders.pricing import fee
 
 
+async def test_status_hides_foreign_order_state(client, cohort, place):
+    order = await place()
+    path = f"/api/orders/{order['id']}/status"
+    for stranger in (cohort["customers"][1], cohort["restaurants"][1], cohort["riders"][0]):
+        for target in ("CANCELLED", "READY"):
+            res = await client.post(path, headers=bearer(stranger), json={"status": target})
+            assert res.status_code == 403
+            assert res.json()["error"]["details"] == {}
+    owner = bearer(cohort["customers"][0])
+    res = await client.post(path, headers=owner, json={"status": "READY"})
+    assert res.status_code == 409 and res.json()["error"]["details"] == {"current": "PLACED"}
+
+
+async def test_database_input_limits(client, cohort, place):
+    user = bearer(cohort["customers"][0])
+    item = {"name": "Roll", "quantity": 1, "price": 100}
+    body = {"restaurant_id": cohort["restaurants"][0]["id"], "items": [item]}
+    for fields in ({"address": "\0"}, {"note": "a\0b"}, {"items": [item | {"name": "a\0"}]}):
+        res = await client.post(
+            "/api/orders", headers=user | {"Idempotency-Key": str(uuid4())}, json=body | fields
+        )
+        assert res.status_code == 422 and res.json()["error"]["code"] == "VALIDATION_ERROR"
+    order = await place()
+    res = await client.post(
+        f"/api/orders/{order['id']}/status",
+        headers=user,
+        json={"status": "CANCELLED", "reason": "bad\0text"},
+    )
+    assert res.status_code == 422
+    shop = dict(
+        role="restaurant",
+        email=f"{uuid4()}@example.com",
+        name="Cafe",
+        password=uuid4().hex,
+        lat=10,
+        lng=20,
+        avg_prep_minutes=2**31,
+    )
+    assert (await client.post("/api/auth/register", json=shop)).status_code == 422
+    assert (await client.get(f"/api/restaurants?offset={2**63}", headers=user)).status_code == 422
+
+
 def test_distance_boundaries():
     cases = [5000, 5001, 6000, 6001]
     assert [fee(m, True) for m in cases] == [0, 1000, 1000, 2000]

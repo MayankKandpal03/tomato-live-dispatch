@@ -26,6 +26,9 @@ def visible(order: Order, actor: Actor) -> bool:
 
 
 def authorize(order: Order, target: Status, actor: Actor | None) -> None:
+    # FIXED: Only participants may see the current stage in a transition error.
+    if actor is not None and not visible(order, actor):
+        raise AppError("FORBIDDEN", 403, "Access denied")
     role = NEXT.get(order.status, {}).get(target)
     if role is None or (role == Role.RIDER and not order.rider_id):
         raise AppError(
@@ -42,7 +45,7 @@ def authorize(order: Order, target: Status, actor: Actor | None) -> None:
     allowed = {role, Role.ADMIN}
     if target == Status.CANCELLED:
         allowed.add(Role.RESTAURANT)
-    if actor.role not in allowed or not visible(order, actor):
+    if actor.role not in allowed:
         raise AppError("FORBIDDEN", 403, "Access denied")
     if target == Status.ACCEPTED and order.payment_status != PaymentStatus.PAID:
         raise AppError("PAYMENT_REQUIRED", 409, "Waiting for payment")
