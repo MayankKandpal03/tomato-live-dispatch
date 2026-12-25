@@ -7,8 +7,9 @@ import sys
 from http.client import HTTPConnection, HTTPSConnection, HTTPException
 from urllib.parse import urlsplit
 
-if sys.argv[2:] not in ([], ["--probes-only"], ["--check-bonuses"]) or len(sys.argv) < 2:
-    raise SystemExit("Usage: bash scripts/check_release.sh URL [--probes-only|--check-bonuses]")
+flags = sys.argv[2:]
+if len(sys.argv) < 2 or (flags != ["--probes-only"] and set(flags) - {"--check-bonuses", "--require-live-ai"}):
+    raise SystemExit("Usage: bash scripts/check_release.sh URL [--probes-only | --check-bonuses --require-live-ai]")
 try:
     url = urlsplit(sys.argv[1])
     port = url.port

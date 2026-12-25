@@ -9,7 +9,7 @@ import random
 import secrets
 import time
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 import httpx
@@ -59,6 +59,21 @@ def timing(rows):
         "accept_p50_s": percentile(accepted, 0.5),
         "accept_p95_s": percentile(accepted, 0.95),
     }
+
+
+# ADDED: Use server timestamps to separate the two-minute window from drain time.
+def progress(orders, rows):
+    start = min(datetime.fromisoformat(o["created_at"]) for o in orders)
+    end = start + timedelta(seconds=120)
+    last = max(datetime.fromisoformat(o["delivered_at"]) for o in orders)
+    counts = {
+        key: sum(datetime.fromisoformat(o[key + "_at"]) <= end for o in orders)
+        for key in ("created", "assigned", "delivered")
+    }
+    counts["offered"] = len(
+        {r["order_id"] for r in rows if datetime.fromisoformat(r["offered_at"]) <= end}
+    )
+    return {"within_120s": counts, "last_delivery_s": round((last - start).total_seconds(), 3)}
 
 
 async def paid_order(client, secret, customer, shop, drop, counts, i=0, *, check_gate=False):
@@ -132,7 +147,7 @@ async def seed(client, point, riders, shops, customers):
     return actors
 
 
-async def check_delivery(client, secret, scenario):
+async def check_delivery(client, secret, scenario, require_live_ai=False):
     # Keep repeat runs away from riders that are still online from previous checks.
     point = {"lat": -20 - secrets.randbelow(200000) / 10000, "lng": secrets.randbelow(150)}
     actors = await seed(client, point, 1, 1, 1)
@@ -203,19 +218,27 @@ async def check_delivery(client, secret, scenario):
             "Pickup sequence was not enforced",
         )
     elif scenario == "release":
-        answer = await client.post(
-            "/api/support/ask",
-            headers=headers(customer),
-            json={"order_id": first, "question": "Where is my order?"},
-        )
-        facts = answer.raise_for_status().json()
-        require(
-            facts["order_id"] == first
-            and facts["status"] == "READY"
-            and facts["grounded"]
-            and "get_order" in facts["tools_used"],
-            "Support returned incorrect order facts",
-        )
+        for question in ("Where is my order?", "Why is it late?"):
+            answer = await client.post(
+                "/api/support/ask",
+                headers=headers(customer),
+                json={"order_id": first, "question": question},
+            )
+            facts = answer.raise_for_status().json()
+            require(
+                facts["order_id"] == first
+                and facts["status"] == "READY"
+                and facts["grounded"]
+                and "get_order" in facts["tools_used"]
+                and ("late" not in question or "get_delay_analysis" in facts["tools_used"]),
+                "Support returned incorrect order facts",
+            )
+            if require_live_ai:
+                require(
+                    facts["fallback"] is False,
+                    "Support used fallback tools instead of provider selection",
+                )
+            print(f"Support {question} fallback={facts['fallback']}")
         async with client.stream(
             "GET", f"/api/orders/{first}/track", headers=headers(customer)
         ) as stream:
@@ -364,6 +387,7 @@ async def simulate(client, args, secret):
         await asyncio.sleep(0.4)
         final = await stage(uid, actor, "DELIVERED")
         require(final["rider_id"] == actor["id"], "Wrong delivery rider")
+        orders[uid] = final
         counts["delivered"] += 1
         if counts["delivered"] == args.orders:
             done.set()
@@ -430,6 +454,7 @@ async def simulate(client, args, secret):
         "riders": args.riders,
         **counts,
         **timing(rows),
+        **progress(orders.values(), rows),
         "violations": result["violations"],
     }
     print(json.dumps(report, indent=2))
@@ -460,7 +485,12 @@ async def main():
     parser.add_argument(
         "--fast", action="store_true", help="Skip intentional expiry and accept promptly"
     )
+    parser.add_argument(
+        "--require-live-ai", action="store_true", help="Fail if either support intent falls back"
+    )
     args = parser.parse_args()
+    if args.require_live_ai and not args.check_release:
+        parser.error("--require-live-ai needs --check-release")
     ORIGIN["lat"] = args.lat
     url = httpx.URL(args.base_url)
     if url.scheme != "https" and url.host not in ("127.0.0.1", "localhost", "::1"):
@@ -474,7 +504,7 @@ async def main():
     ) as client:
         secret = os.environ["WEBHOOK_SECRET"].encode()
         if args.check_release:
-            await check_delivery(client, secret, "release")
+            await check_delivery(client, secret, "release", args.require_live_ai)
         if args.check_bonuses:
             for scenario in ("batch", "surge"):
                 await check_delivery(client, secret, scenario)

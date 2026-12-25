@@ -28,3 +28,15 @@ def test_measure_first_offer_and_accepted_attempt():
     report = timing([row, retry])
     assert report["offered"] == report["accepted"] == report["expired"] == 1
     assert report["offer_p95_s"] == 1 and report["accept_p95_s"] == 3
+
+
+def test_progress_excludes_drain():
+    from scripts.simulate import progress
+
+    start, end, late = ("2026-12-23T10:" + t + "Z" for t in ["00:00", "02:00", "02:01"])
+    rows = [{"order_id": "a", "offered_at": t} for t in [start, end]]
+    order = {"created_at": start, "assigned_at": end, "delivered_at": late}
+    assert progress([order], rows) == {
+        "within_120s": {"created": 1, "offered": 1, "assigned": 1, "delivered": 0},
+        "last_delivery_s": 121,
+    }
