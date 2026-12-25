@@ -127,3 +127,30 @@ async def test_offline_while_waiting(client, state, clock, cohort, ready_order, 
     assert not await offers(client, rider)
     assert (await offers(client, other))[0]["order_id"] == str(order)
     assert (await state.db.transaction(invariants))["violations"] == 0
+
+
+async def test_no_rider_incident_resets_after_offer(
+    state, clock, ready_order, cohort, ping, client
+):
+    from app.modules.support.repository import timeline
+
+    uid = UUID((await ready_order())["id"])
+
+    async def attempt(n):
+        await dispatch(state.db, state.redis, clock, state.settings, uid, n)
+        clock.advance(16)
+
+    for n in range(5):
+        await attempt(n)
+    assert (await state.db.transaction(lambda s: timeline(s, uid))).count("NO_RIDER_AVAILABLE") == 1
+    rider = cohort["riders"][0]
+    await ping(rider)
+    await attempt(5)
+    item = (await offers(client, rider))[0]
+    response = await client.post(
+        path(rider) + "/" + item["offer_id"] + "/decline", headers=bearer(rider)
+    )
+    assert response.status_code == 200
+    await attempt(6)
+    await attempt(7)
+    assert (await state.db.transaction(lambda s: timeline(s, uid))).count("NO_RIDER_AVAILABLE") == 2

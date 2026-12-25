@@ -31,7 +31,9 @@ jobs:
       - if: matrix.check == 'test' || matrix.check == 'build'
         run: bash scripts/setup_local.sh
       - if: matrix.check == 'test'
-        run: uv run pytest -q
+        run: |
+          uv run pytest -q
+          node --test tests/checkout.mjs
       - if: matrix.check == 'build'
         run: |
           docker compose config --quiet

@@ -3,6 +3,8 @@ import asyncio
 import signal
 from collections.abc import Awaitable, Callable
 
+from redis.asyncio import Redis
+
 from app.core.clock import Clock
 from app.core.config import Settings
 from app.core.db import Database
@@ -30,39 +32,42 @@ async def periodic(stop: asyncio.Event, delay: float, job: Callable[[], Awaitabl
             continue
 
 
-async def run_worker(stop: asyncio.Event) -> None:
-    settings = Settings()
-    db = Database(settings)
-    clock = Clock()
-    try:
-        async with redis_client(settings) as redis, asyncio.TaskGroup() as jobs:
+# UPDATED: Both entry points own their resources and start the same jobs.
+async def run_worker(
+    stop: asyncio.Event, db: Database, redis: Redis, clock: Clock, settings: Settings
+) -> None:
+    async with asyncio.TaskGroup() as jobs:
 
-            async def consume() -> None:
-                await queue.consume(db, redis, clock, settings)
-                # FIXED: Renew only after a successful dispatch poll, including idle polls.
-                await redis.set(HEARTBEAT, "ok", ex=12)
+        async def consume() -> None:
+            await queue.consume(db, redis, clock, settings)
+            # FIXED: Renew only after a successful dispatch poll, including idle polls.
+            await redis.set(HEARTBEAT, "ok", ex=12)
 
-            jobs.create_task(periodic(stop, 0.01, consume))
-            jobs.create_task(periodic(stop, 1, lambda: queue.expire(db, redis)))
-            jobs.create_task(periodic(stop, 1, lambda: queue.reconcile(db, redis, clock)))
-            jobs.create_task(periodic(stop, 0.3, lambda: relay(db, redis, clock)))
-            jobs.create_task(periodic(stop, 60, lambda: scan(db, redis, settings, clock.now())))
-            jobs.create_task(periodic(stop, 60, lambda: cleanup(db, clock.now(), settings)))
-            jobs.create_task(periodic(stop, 1, lambda: settle_refunds(db, clock.now())))
-            jobs.create_task(
-                periodic(
-                    stop, 5, lambda: expire_riders(db, redis, clock, settings.rider_offline_seconds)
-                )
+        jobs.create_task(periodic(stop, 0.01, consume))
+        jobs.create_task(periodic(stop, 1, lambda: queue.expire(db, redis)))
+        jobs.create_task(periodic(stop, 1, lambda: queue.reconcile(db, redis, clock)))
+        jobs.create_task(periodic(stop, 0.3, lambda: relay(db, redis, clock)))
+        jobs.create_task(periodic(stop, 60, lambda: scan(db, redis, settings, clock.now())))
+        jobs.create_task(periodic(stop, 60, lambda: cleanup(db, clock.now(), settings)))
+        jobs.create_task(periodic(stop, 1, lambda: settle_refunds(db, clock.now())))
+        jobs.create_task(
+            periodic(
+                stop, 5, lambda: expire_riders(db, redis, clock, settings.rider_offline_seconds)
             )
-    finally:
-        await db.engine.dispose()
+        )
 
 
 async def main() -> None:
     stop = asyncio.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)
-    await run_worker(stop)
+    settings = Settings()
+    db = Database(settings)
+    try:
+        async with redis_client(settings) as redis:
+            await run_worker(stop, db, redis, Clock(), settings)
+    finally:
+        await db.engine.dispose()
 
 
 if __name__ == "__main__":

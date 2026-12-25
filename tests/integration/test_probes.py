@@ -253,3 +253,24 @@ async def test_worker_readiness(app, api):
         "dispatch_offers_total",
     ):
         assert metric in body
+
+
+async def test_inline_worker_lifecycle(service_settings, clock, monkeypatch):
+    from app import worker
+    from app.main import create_app
+
+    started = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def run(stop, *args):
+        started.set()
+        await stop.wait()
+        finished.set()
+
+    service_settings.run_worker_in_api = True
+    monkeypatch.setattr(worker, "run_worker", run)
+    api = create_app(service_settings, clock)
+    async with api.router.lifespan_context(api):
+        await asyncio.wait_for(started.wait(), 1)
+        assert not finished.is_set()
+    assert finished.is_set()

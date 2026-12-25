@@ -50,7 +50,10 @@ async def dispatch(
             delay = min(2 ** min(attempt + 1, 4), 15)
             order.next_dispatch_at = clock.now() + timedelta(seconds=delay)
             order.dispatch_attempts += 1
-            await orders.record(session, order, "NO_RIDER_AVAILABLE", clock.now(), attempt=attempt)
+            if not await orders.shortage(session, uid):
+                await orders.record(
+                    session, order, "NO_RIDER_AVAILABLE", clock.now(), attempt=attempt
+                )
             return True
         if not await repository.reserve(session, hit.rider_id):
             return False

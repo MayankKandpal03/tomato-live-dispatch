@@ -55,7 +55,7 @@ uv run pytest -q
 uv run pytest -q -m release tests/integration/test_release.py
 ```
 
-The default suite includes integration and race tests. It excludes `release` and external `live` checks. The release test builds a separate Compose project, verifies the non-root API process, restarts it, checks the migration head, stops the worker until readiness fails and checks recovery.
+Run `node --test tests/checkout.mjs` with Node 22.12+ to check checkout pagination, including closed pages. The default Python suite includes integration and race tests. It excludes `release` and external `live` checks. The release test builds a separate Compose project, verifies the non-root API process, restarts it, checks the migration head, stops the worker until readiness fails and checks recovery.
 
 For a public release, keep the host awake and forward only HTTPS traffic to the loopback API. Disable proxy access logs (for nginx, set `access_log off;` in the server block). Uvicorn access logging is disabled in the image. Keep both data ports private. Run `bash scripts/check_release.sh "$PUBLIC_URL"` with the HTTPS origin. The check requires direct 200 responses with valid probe, schema and Swagger content.
 
@@ -113,7 +113,7 @@ Send the rider bearer to `POST /api/riders/{id}/location` every five seconds wit
 
 ## Dispatch and race checks
 
-Run the API and worker together with Compose. READY commits before enqueue. Each consumer searches fresh locations within 5 km, then reserves capacity in PostgreSQL. Equal distances prefer lower load. An offer lasts 30 seconds. Expiry or decline releases the slot and puts the previous rider on a 60-second cooldown. Lost messages are recovered from due READY orders.
+Run the API and worker together with Compose. On a single-process host, use `RUN_WORKER_IN_API=true docker compose up -d --build --wait api` with no separate worker running. Both modes dispatch from the queue outside HTTP requests. READY commits before enqueue. Each consumer searches fresh locations within 5 km, then reserves capacity in PostgreSQL. Equal distances prefer lower load. An offer lasts 30 seconds. Expiry or decline releases the slot and puts the previous rider on a 60-second cooldown. Lost messages are recovered from due READY orders. Each continuous rider shortage records one event and retries with capped backoff.
 
 - `GET /api/riders/{id}/offers` returns `{"offers":[{"offer_id":"…","order_id":"…"}]}`.
 - `POST /api/riders/{id}/offers/{offerId}/accept` or `/decline` takes no body. A retry of a successful accept returns 200. Late acceptance returns 409.
@@ -160,7 +160,7 @@ All bonuses enabled locally with 100 riders and 200 orders arriving over 40 seco
 
 ## Interactive delivery demo
 
-Open [Tomato Live](http://127.0.0.1:8000/) to register or sign in as a customer, restaurant or rider. Admins use a privately seeded account. The app also accepts an evaluation token. Credentials stay in memory until sign-out or reload. Customers enter items and prices directly, as in the API contract.
+Open [Tomato Live](http://127.0.0.1:8000/) to register or sign in as a customer, restaurant or rider. Admins use a privately seeded account. The app also accepts an evaluation token. Credentials stay in memory until sign-out or reload. Customers can load additional pages of restaurants without losing the selected shop. Customers enter items and prices directly, as in the API contract.
 
 For a disposable local walkthrough after setup, run
 

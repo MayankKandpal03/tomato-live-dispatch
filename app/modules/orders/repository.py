@@ -152,3 +152,16 @@ async def first_pickup(db: AsyncSession, uid: UUID) -> UUID | None:
         .limit(1)
     )
     return UUID(event.data["first_pickup"]) if event and event.data.get("first_pickup") else None
+
+
+# FIXED: The caller holds the order lock. An offer ends a continuous shortage.
+async def shortage(db: AsyncSession, uid: UUID) -> bool:
+    last = await db.scalar(
+        select(OrderEvent.type)
+        .where(
+            OrderEvent.order_id == uid, OrderEvent.type.in_(["OFFER_CREATED", "NO_RIDER_AVAILABLE"])
+        )
+        .order_by(OrderEvent.id.desc())
+        .limit(1)
+    )
+    return last == "NO_RIDER_AVAILABLE"

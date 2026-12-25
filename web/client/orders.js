@@ -3,6 +3,7 @@ import {
   state,
   el,
   request,
+  run,
   escape,
   button,
   money,
@@ -94,20 +95,35 @@ export async function loadOrders(more = false) {
   renderOrders()
 }
 
-export async function checkout(refresh) {
-  const places = state.actors
-    ? [await request('/restaurants/' + state.actors.restaurant.id)]
-    : await request('/restaurants?limit=100')
-  if (!places.length) return tell('No restaurants have opened yet.')
-  const selection = places
-    .filter((r) => r.is_open)
+// FIXED: Skip closed pages without losing a later open restaurant.
+export async function restaurants(offset = 0) {
+  let places, next
+  do {
+    const page = await request('/restaurants?limit=100&offset=' + offset)
+    places = page.filter((shop) => shop.is_open)
+    offset += page.length
+    next = page.length === 100 ? offset : null
+  } while (!places.length && next !== null)
+  return { places, next }
+}
+
+function options(places) {
+  return places
     .map((r) => `<option value="${r.id}">${escape(r.name)} · ${r.avg_prep_minutes} min</option>`)
     .join('')
-  if (!selection) return tell('All restaurants are closed right now.')
+}
+
+export async function checkout(refresh) {
+  let { places, next } = state.actors
+    ? { places: [await request('/restaurants/' + state.actors.restaurant.id)], next: null }
+    : await restaurants()
+  if (!places[0]?.is_open) return tell('No restaurants are open right now.')
   modal(
     'New order',
     `<form id="basket">
-    <label>Restaurant<select name="restaurant" required>${selection}</select></label>
+    <label>Restaurant<select name="restaurant" required>${options(places)}</select></label>
+    <button class="plain" type="button" id="morePlaces" ${next === null ? 'hidden' : ''}>Load more restaurants</button>
+    <small id="placeCount" role="status"></small>
     <small id="rating"></small>
     <div id="items"></div>
     <button class="plain" type="button" id="add">+ Add another item</button>
@@ -118,6 +134,17 @@ export async function checkout(refresh) {
   </form>`,
   )
   const basket = el('basket')
+  const more = el('morePlaces')
+  more.onclick = () =>
+    run(async () => {
+      const page = await restaurants(next)
+      if (basket !== el('basket')) return
+      basket.elements.restaurant.insertAdjacentHTML('beforeend', options(page.places))
+      next = page.next
+      more.hidden = next === null
+      el('placeCount').textContent = basket.elements.restaurant.length + ' restaurants available'
+      basket.elements.restaurant.focus()
+    }, more)
   const rating = async () => {
     const id = basket.elements.restaurant.value
     const score = await request('/restaurants/' + id + '/rating')

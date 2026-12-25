@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from app import worker
 from app.core import metrics, probes
 from app.core.clock import Clock
 from app.core.config import Settings
@@ -40,12 +41,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.redis = redis
             app.state.hub = Hub(db, redis, app.state.notify)
             listener = asyncio.create_task(app.state.hub.listen())
+            stop = asyncio.Event()
+            embedded = None
+            if settings.run_worker_in_api:
+                embedded = asyncio.create_task(
+                    worker.run_worker(stop, db, redis, app.state.clock, settings)
+                )
             try:
                 yield
             finally:
+                stop.set()
                 listener.cancel()
                 with suppress(asyncio.CancelledError):
                     await listener
+                if embedded:
+                    await embedded
     finally:
         await db.engine.dispose()
 
