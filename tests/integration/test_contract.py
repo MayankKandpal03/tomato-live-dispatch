@@ -4,6 +4,16 @@ import re
 from conftest import bearer
 
 
+def test_deployment_entrypoint(settings):
+    from fastapi import FastAPI
+
+    from app.main import app, asgi
+
+    assert isinstance(app, FastAPI) and app is asgi
+    assert app.docs_url == "/docs"
+    assert "/api/orders/{id}/track" in app.openapi()["paths"]
+
+
 def test_documented_requests(settings, clock):
     from app.main import create_app
     from app.modules.auth.schemas import Login, Register

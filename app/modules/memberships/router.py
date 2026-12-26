@@ -20,7 +20,7 @@ async def membership(request: Request, actor: Customer, db: DB) -> service.Term:
     )
 
 
-@router.post("/activate", summary="Activate demo Plus")
+@router.post("/activate", summary="Buy Plus with a mock charge")
 async def activate(
     request: Request,
     actor: Customer,
@@ -28,8 +28,8 @@ async def activate(
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
 ) -> service.Term:
     """
-    Customers provide an `Idempotency-Key` with no body. A new term waives the base fee for 30
-    days. Retrying the same key returns the original term.
+    Customers provide an `Idempotency-Key` for a mock ₹99 purchase.
+    A new term waives the base fee for 30 days. Retrying the same key returns the original term.
     """
     return await service.activate(
         db, actor.id, service.require_key(idempotency_key), request.app.state.clock

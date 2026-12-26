@@ -147,6 +147,13 @@ async def seed(client, point, riders, shops, customers):
     return actors
 
 
+async def handover(client, uid, customer):
+    response = await client.get(f"/api/orders/{uid}/otp", headers=headers(customer))
+    code = response.raise_for_status().json()["otp"]
+    require(code, "Delivery code missing within 1 km")
+    return code
+
+
 async def check_delivery(client, secret, scenario, require_live_ai=False):
     # Keep repeat runs away from riders that are still online from previous checks.
     point = {"lat": -20 - secrets.randbelow(200000) / 10000, "lng": secrets.randbelow(150)}
@@ -158,8 +165,14 @@ async def check_delivery(client, secret, scenario, require_live_ai=False):
     response.raise_for_status()
 
     async def stage(uid, actor, status):
+        payload = {"status": status}
+        if status == "DELIVERED":
+            (
+                await client.post(rider_path + "/location", headers=headers(rider), json=point)
+            ).raise_for_status()
+            payload["otp"] = await handover(client, uid, customer)
         response = await client.post(
-            f"/api/orders/{uid}/status", headers=headers(actor), json={"status": status}
+            f"/api/orders/{uid}/status", headers=headers(actor), json=payload
         )
         require(response.raise_for_status().json()["status"] == status, f"Failed {status}")
 
@@ -285,6 +298,8 @@ async def simulate(client, args, secret):
     actors = await seed(client, ORIGIN, args.riders, 10, 20)
     counts = Counter()
     orders = {}
+    owners = {}
+    positions = {actor["id"]: asyncio.Lock() for actor in actors["riders"]}
     reactions = {}
     assigned = set()
     seen = set()
@@ -294,12 +309,22 @@ async def simulate(client, args, secret):
         response = await client.post(path, headers=headers(actor), json=data)
         return response.raise_for_status().json()
 
+    async def move(actor, point, uid=None):
+        # A heartbeat or a second delivery must not move this rider during the handoff.
+        async with positions[actor["id"]]:
+            await post(f"/api/riders/{actor['id']}/location", actor, point)
+            if uid:
+                return await handover(client, uid, owners[uid])
+
     async def stage(uid, actor, status):
-        # FIXED: A shared rider must finish the preceding stop on the other task.
+        payload = {"status": status}
+        if status == "DELIVERED":
+            payload["otp"] = await move(actor, orders[uid]["drop"], uid)
+        # A shared rider must finish the preceding stop on the other task.
         async with asyncio.timeout(25):
             while True:
                 result = await client.post(
-                    f"/api/orders/{uid}/status", headers=headers(actor), json={"status": status}
+                    f"/api/orders/{uid}/status", headers=headers(actor), json=payload
                 )
                 if (
                     result.status_code != 409
@@ -354,6 +379,7 @@ async def simulate(client, args, secret):
         uid = result["id"]
         require(uid not in orders, "Duplicate order ID")
         orders[uid] = result
+        owners[uid] = customer
         # Reordering rider polls must not change which orders exercise expiry.
         reactions[uid] = rng
         await stage(uid, shop, "ACCEPTED")
@@ -380,10 +406,10 @@ async def simulate(client, args, secret):
         result.raise_for_status()
         require(uid not in assigned, "Double assignment")
         assigned.add(uid)
-        await post(f"/api/riders/{actor['id']}/location", actor, ORIGIN)
+        await move(actor, ORIGIN)
         await stage(uid, actor, "PICKED_UP")
         await asyncio.sleep(0.6)
-        await post(f"/api/riders/{actor['id']}/location", actor, orders[uid]["drop"])
+        await move(actor, orders[uid]["drop"])
         await asyncio.sleep(0.4)
         final = await stage(uid, actor, "DELIVERED")
         require(final["rider_id"] == actor["id"], "Wrong delivery rider")
@@ -403,7 +429,7 @@ async def simulate(client, args, secret):
             if time.monotonic() >= next_ping:
                 lat += rng.uniform(-0.0004, 0.0004)
                 lng += rng.uniform(-0.0004, 0.0004)
-                await post(path + "/location", actor, {"lat": lat, "lng": lng})
+                await move(actor, {"lat": lat, "lng": lng})
                 next_ping = time.monotonic() + 5
             result = (
                 (await client.get(path + "/offers", headers=headers(actor)))

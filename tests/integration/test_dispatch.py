@@ -3,7 +3,7 @@ import asyncio
 from uuid import UUID, uuid4
 
 import pytest
-from conftest import bearer
+from conftest import bearer, status_body
 from sqlalchemy import func, update
 
 from app.modules.admin.repository import invariants
@@ -72,7 +72,11 @@ async def test_capacity_and_accept_replays(client, cohort, state, ping, ready_or
         (pending[1], "CANCELLED", cohort["restaurants"][0]),
     ):
         result = await client.post(
-            f"/api/orders/{item['order_id']}/status", json={"status": status}, headers=bearer(actor)
+            f"/api/orders/{item['order_id']}/status",
+            json=await status_body(
+                client, cohort["customers"][0], f"/api/orders/{item['order_id']}", status
+            ),
+            headers=bearer(actor),
         )
         assert result.status_code == 200, result.text
     assert (await accept()).status_code == 200

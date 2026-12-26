@@ -36,14 +36,30 @@ async def test_grounding_and_delay(client, state, cohort, ready_order, clock):
     ] >= 1
 
 
-async def test_provider_tool_choice_refreshes_facts(client, state, cohort, place, monkeypatch):
+@pytest.mark.parametrize(
+    ("provider", "model"),
+    [("cloudflare", None), ("groq", None), ("groq", "openai/gpt-oss-120b")],
+)
+async def test_provider_tool_choice_refreshes_facts(
+    client, state, cohort, place, monkeypatch, provider, model
+):
     order = await place()
-    state.settings.llm_provider = "cloudflare"
-    state.settings.cloudflare_account_id = "a" * 32
+    state.settings.llm_provider = provider
+    state.settings.llm_model = model
+    state.settings.cloudflare_account_id = "a" * 32 if provider == "cloudflare" else None
     state.settings.llm_api_key = SecretStr(str(uuid4()))
     sent = []
 
     def handle(request):
+        body = json.loads(request.content)
+        assert body["tool_choice"] == "required"
+        if provider == "groq":
+            assert str(request.url) == "https://api.groq.com/openai/v1/chat/completions"
+            assert body["model"] == (model or "openai/gpt-oss-20b")
+            assert body["max_completion_tokens"] == 384
+        else:
+            assert request.url.host == "api.cloudflare.com"
+            assert body["model"] == llm_client.MODEL and body["max_tokens"] == 384
         sent.append(request.content)
         call = {"function": {"name": "get_timeline", "arguments": "{}"}}
         return httpx.Response(200, json={"choices": [{"message": {"tool_calls": [call]}}]})

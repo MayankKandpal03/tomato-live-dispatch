@@ -11,6 +11,7 @@ from app.core.errors import AppError
 from app.modules.auth.service import lock_customer
 from app.modules.memberships import repository
 
+PLUS_PRICE = 9900
 BASE_FEE = 3000
 EXTRA_KM_FEE = 1000
 INCLUDED_METRES = 5000
@@ -18,6 +19,8 @@ PRICING_VERSION = 1
 
 
 class Term(BaseModel):
+    price: int = PLUS_PRICE
+    charged: int = 0
     plan: str = "STANDARD"
     starts_at: datetime | None = None
     expires_at: datetime | None = None
@@ -50,13 +53,14 @@ async def activate(db: Database, uid: UUID, key: str, clock: Clock) -> Term:
         await lock_customer(session, uid)
         receipt = await repository.receipt(session, uid, key)
         if receipt:
-            start, end = receipt.starts_at, receipt.expires_at
+            start, end, charged = receipt.starts_at, receipt.expires_at, receipt.price
         else:
             now = clock.now()
             term = await current(session, uid, now)
             start = term.starts_at or now
             end = term.expires_at or await grant(session, [uid], start)
-            repository.save(session, uid, key, start, end)
-        return Term(plan="PLUS", starts_at=start, expires_at=end, base_fee=0)
+            charged = 0 if term.expires_at else PLUS_PRICE
+            repository.save(session, uid, key, start, end, charged)
+        return Term(plan="PLUS", starts_at=start, expires_at=end, base_fee=0, charged=charged)
 
     return await db.transaction(work)

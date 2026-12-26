@@ -102,6 +102,11 @@ async def test_create_race_and_status(client, cohort):
 async def test_plus_activation_and_expiry(client, clock):
     data = {
         "name": "User",
+        "phone": "9876543210",
+        "age": 30,
+        "address": "12 Main Street",
+        "home_lat": 28.61,
+        "home_lng": 77.2,
         "role": "customer",
         "email": f"{uuid4()}@example.com",
         "password": "password",

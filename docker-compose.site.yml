@@ -14,9 +14,13 @@ services:
       api:
         condition: service_healthy
   api:
+    environment:
+      DEMO_ENABLED: "false"
     restart: unless-stopped
     ports: !reset []
   worker:
+    environment:
+      DEMO_ENABLED: "false"
     restart: unless-stopped
   redis:
     restart: unless-stopped

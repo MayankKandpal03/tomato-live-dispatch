@@ -6,7 +6,7 @@ from uuid import UUID
 
 import httpx
 import uvicorn
-from conftest import bearer
+from conftest import bearer, status_body
 from websockets.asyncio.client import connect
 
 from app.modules.dispatch.matcher import dispatch
@@ -69,11 +69,13 @@ async def test_live_order_and_privacy(client, state, cohort, ready_order, ping):
                     moved = await read("location")
                     assert moved["rider"]["lat"] == 28.63
                     assert moved["eta_seconds"] > snapshot["eta_seconds"]
+                    await ping(rider)
+                    await read("location")
                     for status in ("PICKED_UP", "DELIVERED"):
                         result = await client.post(
                             f"/api/orders/{uid}/status",
                             headers=bearer(rider),
-                            json={"status": status},
+                            json=await status_body(client, owner, f"/api/orders/{uid}", status),
                         )
                         assert result.status_code == 200
                         await relay(state.db, state.redis, state.clock)

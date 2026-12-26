@@ -13,6 +13,12 @@ NEXT = {
 
 
 def visible(order: Order, actor: Actor) -> bool:
+    if (
+        actor.role == Role.RESTAURANT
+        and order.load_g
+        and order.payment_status == PaymentStatus.PENDING
+    ):
+        return False
     if actor.role == Role.ADMIN:
         return True
     return (

@@ -16,11 +16,21 @@ from app.modules.auth.service import seed_admin
 
 async def test_registration_login_and_seed(client, service_settings):
     email = f"User-{uuid4()}@example.com"
-    data = {"role": "customer", "email": email, "name": "Test", "password": "test12345"}
+    data = {
+        "phone": "9876543210",
+        "age": 26,
+        "address": "14 Main Street",
+        "home_lat": 24.0,
+        "home_lng": 77.0,
+        "role": "customer",
+        "email": email,
+        "name": "Test",
+        "password": "test12345",
+    }
     path = "/api/auth/register"
     for extra in [
         {"role": "admin"},
-        {"home_lat": 10},
+        {"home_lat": None},
         {"role": "rider", "capacity": 6},
         {"role": "restaurant"},
         {"name": "  "},
@@ -37,7 +47,12 @@ async def test_registration_login_and_seed(client, service_settings):
     me = await client.get(
         "/api/auth/me", headers={"Authorization": "Bearer " + token["access_token"]}
     )
-    assert me.json() == result.json() | {"email": email.lower(), "name": "Test"}
+    assert (
+        me.json().items()
+        >= (
+            result.json() | {"email": email.lower(), "name": "Test", "address": data["address"]}
+        ).items()
+    )
     for bad in ({"password": "incorrect"}, {"email": "absent@example.org"}):
         assert (await client.post("/api/auth/login", json=data | bad)).status_code == 401
     db = Database(service_settings)

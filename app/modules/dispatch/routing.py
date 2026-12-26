@@ -31,7 +31,11 @@ def route(
     first: Order, second: Order, rider: Point, settings: Settings
 ) -> tuple[bool, UUID] | None:
     # True means the existing customer receives the second drop.
-    if first.status != Status.READY or first.batched_with or first.id == second.id:
+    if (
+        first.status not in (Status.PLACED, Status.ACCEPTED, Status.READY)
+        or first.batched_with
+        or first.id == second.id
+    ):
         return None
     a, b = pickup(first), pickup(second)
     x, y = drop(first), drop(second)
@@ -74,7 +78,12 @@ async def ranked(
         return [], False
     loads = await db.transaction(
         lambda s: repository.eligible(
-            s, order.id, [h.rider_id for h in page], settings.reoffer_cooldown_seconds
+            s,
+            order.id,
+            [h.rider_id for h in page],
+            settings.reoffer_cooldown_seconds,
+            order.load_g,
+            order.sandbox_id,
         )
     )
     ordered = sorted(
@@ -130,7 +139,11 @@ async def zone(db: Database, redis: Redis, order: Order, now: datetime, settings
     )
     demand, slots = await db.transaction(
         lambda s: repository.pressure(
-            s, pickup(order), settings.dispatch_radius_km * 1000, [h.rider_id for h in hits]
+            s,
+            pickup(order),
+            settings.dispatch_radius_km * 1000,
+            [h.rider_id for h in hits],
+            order.sandbox_id,
         )
     )
     ratio = demand / max(slots, 1)
@@ -161,7 +174,8 @@ async def match_window(
 ) -> dict[UUID, Proposal]:
     pairs = []
     for order in orders:
-        if not order.ready_at:
+        start = order.ready_at or order.paid_at
+        if not start:
             continue
         level = await zone(db, redis, order, now, settings)
         radius = settings.dispatch_radius_km * 1000
@@ -174,9 +188,11 @@ async def match_window(
                 uid=order.id,
                 riders=[h.rider_id for h in hits],
                 cooldown=settings.reoffer_cooldown_seconds,
+                grams=order.load_g,
+                sandbox_id=order.sandbox_id,
             )
         )
-        band = -int((now - order.ready_at).total_seconds() // 2)
+        band = -int((now - start).total_seconds() // 2)
         for h in hits:
             if h.rider_id in loads:
                 load, slots = loads[h.rider_id]

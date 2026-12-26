@@ -58,7 +58,7 @@ async def dispatch(
                     session, order, "NO_RIDER_AVAILABLE", clock.now(), attempt=attempt
                 )
             return True
-        if not await repository.reserve(session, hit.rider_id):
+        if not await repository.reserve(session, hit.rider_id, order):
             return False
         # FIXED: Re-rank if the candidate moved during either database lock wait.
         point = await fresh_point(redis, hit.rider_id, clock, settings.rider_offline_seconds)

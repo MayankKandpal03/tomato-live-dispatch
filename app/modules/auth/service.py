@@ -8,8 +8,17 @@ from app.core.config import Settings
 from app.core.db import Database
 from app.core.errors import AppError
 from app.modules.auth import repository
-from app.modules.auth.models import Role, User
-from app.modules.auth.schemas import Actor, Login, Point, PublicUser, Register, Registered, Token
+from app.modules.auth.models import Rider, Role, User
+from app.modules.auth.schemas import (
+    Actor,
+    DeliveryAddress,
+    Login,
+    Point,
+    PublicUser,
+    Register,
+    Registered,
+    Token,
+)
 
 
 async def register(db: Database, data: Register) -> Registered:
@@ -50,7 +59,17 @@ async def profile(db: Database, actor: Actor) -> PublicUser:
     user = await db.transaction(lambda session: repository.get_user(session, actor.id))
     if not user or user.role != actor.role:
         raise security.unauthenticated()
-    return PublicUser(id=user.id, role=user.role, name=user.name, email=user.email)
+    result = PublicUser(
+        id=user.id, role=user.role, name=user.name, email=user.email, address=user.address
+    )
+    if user.home_lat is not None and user.home_lng is not None:
+        result.home = Point(lat=user.home_lat, lng=user.home_lng)
+    if actor.role == Role.RIDER:
+        rider = await db.transaction(lambda s: s.get(Rider, actor.id))
+        if rider:
+            result.max_load_g, result.load_g = rider.max_load_g, rider.load_g
+            result.active_orders, result.reserved_slots = rider.active_orders, rider.reserved_slots
+    return result
 
 
 async def lock_customer(db: AsyncSession, user_id: UUID) -> User:
@@ -58,6 +77,17 @@ async def lock_customer(db: AsyncSession, user_id: UUID) -> User:
     if not user or user.role != Role.CUSTOMER:
         raise AppError("FORBIDDEN", 403, "Customer required")
     return user
+
+
+async def change_address(db: Database, actor: Actor, data: DeliveryAddress) -> DeliveryAddress:
+    async def work(session: AsyncSession) -> None:
+        # Share the checkout lock. Existing orders retain their original address and pin.
+        customer = await lock_customer(session, actor.id)
+        customer.address = data.address
+        customer.home_lat, customer.home_lng = data.lat, data.lng
+
+    await db.transaction(work)
+    return data
 
 
 async def create_eval_profiles(

@@ -28,14 +28,21 @@ def eta(
     # FIXED: Each viewer sees only their own destination and remaining time.
     if partner and order.batched:
         pickups = []
-        if order.status == Status.READY:
+        if order.status != Status.PICKED_UP:
             pickups.append(order.pickup)
-        if partner.status == Status.READY:
+        if partner.status != Status.PICKED_UP:
             pickups.append(pickup(partner))
         if first_pickup == partner.id:
             pickups.reverse()
         origin = position or (pickups[0] if pickups else order.pickup)
         seconds = 0.0 if position or not pickups else float(settings.first_mile_seconds)
+        for trip in (order, partner):
+            if trip.status in (Status.PLACED, Status.ACCEPTED):
+                seconds = max(
+                    seconds,
+                    trip.prep_minutes * 60
+                    - (now - (trip.accepted_at or trip.created_at)).total_seconds(),
+                )
         for stop in pickups:
             seconds += travel(origin, stop) + settings.pickup_wait_seconds
             origin = stop
@@ -51,6 +58,8 @@ def eta(
     wait: float = settings.dispatch_buffer_seconds + settings.first_mile_seconds
     if order.status in (Status.PLACED, Status.ACCEPTED):
         elapsed = (now - (order.accepted_at or order.created_at)).total_seconds()
+        if order.rider_id and position:
+            wait = travel(position, order.pickup) + settings.pickup_wait_seconds
         wait = max(wait, order.prep_minutes * 60 - elapsed)
     elif order.rider_id:
         wait = (

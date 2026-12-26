@@ -29,6 +29,9 @@ dev = [
     "ruff",
 ]
 
+[tool.vercel]
+entrypoint = "app.main:app"
+
 [tool.uv]
 package = false
 

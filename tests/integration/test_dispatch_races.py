@@ -17,6 +17,21 @@ from app.modules.orders.models import Order, Status
 pytestmark = pytest.mark.race
 
 
+async def test_recovery_waits_for_unread_rounds(state, clock, ready_order, monkeypatch):
+    monkeypatch.setattr(queue, "STREAM", "test:" + str(uuid4()))
+    await state.redis.xgroup_create(queue.STREAM, queue.GROUP, id="0", mkstream=True)
+    await ready_order()
+    for _ in range(50):
+        await queue.enqueue(state.redis, uuid4(), 0)
+    before = await state.redis.xlen(queue.STREAM)
+    clock.advance(10)
+    await queue.reconcile(state.db, state.redis, clock)
+    assert await state.redis.xlen(queue.STREAM) == before
+    await state.redis.xreadgroup(queue.GROUP, "drain", {queue.STREAM: ">"}, count=before)
+    await queue.reconcile(state.db, state.redis, clock)
+    assert await state.redis.xlen(queue.STREAM) > before
+
+
 async def test_lost_wakeup_and_interrupted_reservation(
     state, ready_order, ping, cohort, clock, monkeypatch
 ):
@@ -35,8 +50,8 @@ async def test_lost_wakeup_and_interrupted_reservation(
     await ping(rider)
     reserve = repository.reserve
 
-    async def stop_after_reserve(session, rider_id):
-        assert await reserve(session, rider_id)
+    async def stop_after_reserve(session, rider_id, order):
+        assert await reserve(session, rider_id, order)
         raise asyncio.CancelledError
 
     with monkeypatch.context() as change:

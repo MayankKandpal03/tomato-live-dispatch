@@ -8,7 +8,7 @@ from app.core.rate_limit import limit
 from app.modules.auth.deps import DB, CurrentUser, Customer
 from app.modules.dispatch.queue import enqueue
 from app.modules.memberships.service import require_key
-from app.modules.orders import service
+from app.modules.orders import otp, service
 from app.modules.orders.cancellation import policy
 from app.modules.orders.models import Status
 from app.modules.orders.schemas import (
@@ -26,7 +26,8 @@ router = APIRouter(prefix="/api/orders", tags=["Orders"])
 @router.post("/quote", summary="Calculate an order total")
 async def quote(data: OrderInput, request: Request, actor: Customer, db: DB) -> Quote:
     """
-    Customers supply an open restaurant, items priced in paise and a drop point or saved home.
+    Choose a nearby kitchen. Supply dish_id, name, quantity and displayed price in paise per dish.
+    The server validates the basket and uses your saved home.
     Replace the sample restaurant ID with one from the restaurant list. Quoting creates no
     order.
     """
@@ -112,20 +113,33 @@ async def cancellation(order_id: UUID, actor: CurrentUser, db: DB) -> Cancellati
     return policy(await db.transaction(lambda s: service.find(s, order_id, actor)), actor)
 
 
+@router.get("/{order_id}/otp", summary="Read the delivery code")
+async def delivery_code(
+    order_id: UUID, actor: Customer, request: Request, response: Response, db: DB
+) -> dict[str, str | int | None]:
+    """Only the customer sees the ten-minute code within 1 km after pickup."""
+    response.headers["Cache-Control"] = "private, no-store"
+    order = await db.transaction(lambda s: service.find(s, order_id, actor))
+    state = request.app.state
+    return await otp.customer_code(state.redis, order, state.clock.now())
+
+
 @router.post("/{order_id}/status", summary="Change an order’s status")
 async def transition(
     order_id: UUID, data: StatusInput, request: Request, actor: CurrentUser, db: DB
 ) -> OrderView:
     """
     The restaurant moves a paid order from `PLACED` to `ACCEPTED`, then to `READY`. Dispatch
-    starts after the ready change commits. The assigned rider posts `PICKED_UP`, then
-    `DELIVERED`.
+    starts at payment for menu orders. The assigned rider posts `PICKED_UP`, then
+    `DELIVERED` with the customer’s six-digit otp.
 
     The customer may cancel while `PLACED`. The restaurant may cancel before pickup. Admins may
     perform legal transitions. An unpaid acceptance or an invalid transition returns 409.
     """
     state = request.app.state
-    result = await service.transition(db, order_id, actor, data, state.clock, state.settings)
+    result = await service.transition(
+        db, order_id, actor, data, state.clock, state.settings, state.redis
+    )
     if result.status == Status.READY:
         await enqueue(state.redis, order_id, 0)
     return (await service.current(state, result))[0]

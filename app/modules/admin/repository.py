@@ -11,15 +11,20 @@ from app.modules.orders.models import Order
 async def invariants(db: AsyncSession) -> dict[str, int]:
     query = text("""
         WITH open_orders AS (
-          SELECT rider_id, count(*) AS n FROM orders
-          WHERE rider_id IS NOT NULL AND status IN ('READY','PICKED_UP') GROUP BY rider_id
+          SELECT rider_id, count(*) AS n,sum(load_g) AS weight FROM orders
+          WHERE rider_id IS NOT NULL AND status IN ('PLACED','ACCEPTED','READY','PICKED_UP')
+          GROUP BY rider_id
         ), pending AS (
-          SELECT rider_id, count(*) AS n FROM offers WHERE status='PENDING' GROUP BY rider_id
+          SELECT f.rider_id,count(*) AS n,sum(a.load_g) AS weight FROM offers f
+          JOIN orders a ON f.order_id=a.id
+          WHERE f.status='PENDING' GROUP BY f.rider_id
         )
         SELECT
           count(*) FILTER (WHERE active_orders <> coalesce(o.n,0)) AS active_mismatch,
           count(*) FILTER (WHERE reserved_slots <> coalesce(p.n,0)) AS reserved_mismatch,
-          count(*) FILTER (WHERE active_orders + reserved_slots > capacity) AS over_capacity,
+          count(*) FILTER (WHERE active_orders + reserved_slots > capacity
+             OR r.load_g > r.max_load_g
+             OR r.load_g <> coalesce(o.weight,0)+coalesce(p.weight,0)) AS over_capacity,
           (SELECT count(*) FROM orders a LEFT JOIN offers f
            ON f.order_id=a.id AND f.status='ACCEPTED'
            WHERE a.rider_id IS DISTINCT FROM f.rider_id) AS assignment_mismatch,

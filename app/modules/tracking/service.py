@@ -66,6 +66,7 @@ async def frames(state: State, order: Order, actor: Actor) -> AsyncGenerator[Fra
                 "rider": None,
                 "stale": view.stale,
                 "offline": offline,
+                "remaining_m": view.remaining_m,
                 "eta_seconds": view.eta_seconds,
                 "eta_at": view.eta_at.isoformat() if view.eta_at else None,
             }
@@ -97,6 +98,7 @@ async def frames(state: State, order: Order, actor: Actor) -> AsyncGenerator[Fra
                             "version": stage.data["version"],
                             "status": stage.type,
                             "rider": None,
+                            "remaining_m": None,
                             "eta_seconds": None,
                             "eta_at": None,
                             "batched": False,

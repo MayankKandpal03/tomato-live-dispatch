@@ -14,6 +14,7 @@ Amount = Annotated[int, Field(ge=0, le=MAX_MONEY, strict=True)]
 
 
 class Item(RequestBody):
+    dish_id: UUID | None = None
     name: Name
     quantity: int = Field(
         ge=1, le=99, strict=True, validation_alias=AliasChoices("quantity", "qty")
@@ -27,7 +28,14 @@ class OrderInput(RequestBody):
             "examples": [
                 {
                     "restaurant_id": "4f8cafa6-4425-457c-953c-46e981760635",
-                    "items": [{"name": "Roll", "price": 18000, "quantity": 2}],
+                    "items": [
+                        {
+                            "dish_id": "06bebee5-0449-4268-9f4d-fe073ffbefa4",
+                            "name": "Roll",
+                            "price": 18000,
+                            "quantity": 2,
+                        }
+                    ],
                     "drop": {"lat": 28.62, "lng": 77.21},
                 }
             ]
@@ -45,6 +53,7 @@ class OrderInput(RequestBody):
 
 
 class Quote(BaseModel):
+    load_g: int = 0
     subtotal: int
     distance_m: int
     plan: str
@@ -67,6 +76,9 @@ class OrderView(Quote):
     currency: str
     note: str | None = None
     address: str | None = None
+    pickup_address: str | None = None
+    remaining_m: int | None = None
+    payment_expires_at: datetime | None = None
     batched: bool = False
     stops_before_you: int = 0
     prep_minutes: int
@@ -99,13 +111,14 @@ class StatusInput(RequestBody):
                 {"status": "ACCEPTED"},
                 {"status": "READY"},
                 {"status": "PICKED_UP"},
-                {"status": "DELIVERED"},
+                {"status": "DELIVERED", "otp": "482610"},
                 {"status": "CANCELLED"},
             ]
         }
     )
 
     status: Status
+    otp: str | None = Field(None, pattern=r"^[0-9]{6}$", repr=False)
     reason: StoredText | None = Field(None, max_length=500)
 
 

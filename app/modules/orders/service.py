@@ -6,6 +6,7 @@ from math import ceil
 from typing import Any
 from uuid import UUID, uuid4
 
+from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import State
@@ -16,11 +17,12 @@ from app.core.db import Database
 from app.core.errors import AppError
 from app.core.geo import distance_m
 from app.modules.auth import service as auth
+from app.modules.auth.models import EVALUATION, User
 from app.modules.auth.schemas import Actor, Point
 from app.modules.dispatch.repository import lock_pair
 from app.modules.dispatch.service import release_for_terminal
 from app.modules.memberships import service as memberships
-from app.modules.orders import repository
+from app.modules.orders import otp, repository
 from app.modules.orders.cancellation import policy
 from app.modules.orders.eta import eta
 from app.modules.orders.models import Order, PaymentStatus, Status
@@ -35,7 +37,8 @@ from app.modules.orders.schemas import (
 )
 from app.modules.orders.state_machine import authorize, visible
 from app.modules.payments.repository import refund_original
-from app.modules.restaurants.service import restaurant
+from app.modules.restaurants import service as menu
+from app.modules.restaurants.repository import RADIUS
 from app.modules.riders.location_store import positions
 from app.modules.riders.schemas import Position
 
@@ -46,16 +49,26 @@ def digest(data: OrderInput) -> str:
 
 
 async def quote(
-    db: AsyncSession, actor: Actor, data: OrderInput, now: datetime
-) -> tuple[Quote, Point, Point, int]:
-    shop = await restaurant(db, data.restaurant_id)
+    db: AsyncSession, actor: Actor, data: OrderInput, now: datetime, *, reserve: bool = False
+) -> tuple[Quote, Point, Point, int, User, str | None]:
+    shop = await menu.restaurant(db, data.restaurant_id, actor)
     if not shop.is_open:
         raise AppError("RESTAURANT_CLOSED", 409, "Restaurant is closed")
-    drop = data.drop or await auth.home(db, actor.id)
-    if not drop:
-        raise AppError("VALIDATION_ERROR", 422, "Supply a delivery location")
+    user = await db.get(User, actor.id)
+    if not user:
+        raise AppError("FORBIDDEN", 403, "Invalid customer")
+    drop = menu.home(user)
+    load = 0
+    if user.sandbox_id == EVALUATION:
+        drop = data.drop or drop
+    else:
+        if (data.drop and data.drop != drop) or (data.address and data.address != user.address):
+            raise AppError("ADDRESS_CHANGED", 422, "Use the registered delivery address")
+        load = await menu.basket(db, shop.id, data.items, now, reserve=reserve)
     pickup = Point(lat=shop.lat, lng=shop.lng)
     metres = ceil(distance_m(pickup, drop))
+    if metres > RADIUS:
+        raise AppError("OUT_OF_RANGE", 422, "Delivery is limited to 18 km")
     term = await memberships.current(db, actor.id, now)
     delivery = fee(metres, term.plan == "PLUS")
     subtotal = sum(item.quantity * item.price for item in data.items)
@@ -63,6 +76,7 @@ async def quote(
         raise AppError("VALIDATION_ERROR", 422, "Total is too large")
     bill = Quote(
         subtotal=subtotal,
+        load_g=load,
         total=subtotal + delivery,
         distance_m=metres,
         plan=term.plan,
@@ -70,7 +84,7 @@ async def quote(
         waived_amount=fee(metres, False) - delivery,
         pricing_version=memberships.PRICING_VERSION,
     )
-    return bill, pickup, drop, shop.avg_prep_minutes
+    return bill, pickup, drop, shop.avg_prep_minutes, user, shop.address
 
 
 def view(
@@ -87,21 +101,23 @@ def view(
         {
             **vars(order),
             "batched": bool(
-                order.batched_with and order.status in (Status.READY, Status.PICKED_UP)
+                order.batched_with and order.status not in (Status.CANCELLED, Status.DELIVERED)
             ),
             "stops_before_you": int(
                 bool(
                     order.batched_with
                     and order.batch_last
-                    and order.status in (Status.READY, Status.PICKED_UP)
+                    and order.status not in (Status.CANCELLED, Status.DELIVERED)
                 )
             ),
             "pickup": {"lat": order.pickup_lat, "lng": order.pickup_lng},
             "drop": {"lat": order.drop_lat, "lng": order.drop_lng},
         }
     )
+    if order.payment_status == PaymentStatus.PENDING and order.status == Status.PLACED:
+        result.payment_expires_at = order.created_at + timedelta(minutes=15)
     if not receipt:
-        active = order.rider_id and order.status in (Status.READY, Status.PICKED_UP)
+        active = order.rider_id and order.status not in (Status.CANCELLED, Status.DELIVERED)
         result.stale = bool(
             active
             and (
@@ -109,6 +125,12 @@ def view(
             )
         )
         point = sample.point if sample and not result.stale else None
+        if point and active:
+            result.remaining_m = ceil(
+                distance_m(point, result.drop)
+                if order.status == Status.PICKED_UP
+                else distance_m(point, result.pickup) + order.distance_m
+            )
         result.eta_seconds = eta(result, now, settings, point, partner, first_pickup)
         if result.eta_seconds is not None:
             result.eta_at = now + timedelta(seconds=result.eta_seconds)
@@ -123,7 +145,7 @@ async def live_orders(state: State, rows: list[Order]) -> list[LiveOrder]:
     active = {
         o.id: o.rider_id
         for o in rows
-        if o.rider_id and o.status in (Status.READY, Status.PICKED_UP)
+        if o.rider_id and o.status not in (Status.CANCELLED, Status.DELIVERED)
     }
     try:
         samples = await positions(
@@ -137,7 +159,7 @@ async def live_orders(state: State, rows: list[Order]) -> list[LiveOrder]:
     missing = list(set(partners.values()) - known.keys())
     if missing:
         known.update(await state.db.transaction(lambda s: repository.by_ids(s, missing)))
-    paired = [o.id for o in rows if o.id in partners and o.status == Status.READY]
+    paired = [o.id for o in rows if o.id in partners and o.status != Status.PICKED_UP]
     first: dict[UUID, UUID] = {}
     if paired:
         first = await state.db.transaction(lambda s: repository.first_pickups(s, paired))
@@ -177,7 +199,9 @@ async def create(
             return claim.response, True
         await auth.lock_customer(session, actor.id)
         now = clock.now()
-        bill, pickup, drop, prep = await quote(session, actor, data, now)
+        bill, pickup, drop, prep, user, pickup_address = await quote(
+            session, actor, data, now, reserve=True
+        )
         if data.expected_total is not None and data.expected_total != bill.total:
             raise AppError("PRICE_CHANGED", 409, "Request a new quote")
         order = Order(
@@ -191,9 +215,11 @@ async def create(
             drop_lat=drop.lat,
             drop_lng=drop.lng,
             note=data.note,
-            address=data.address,
+            address=user.address or data.address,
+            pickup_address=pickup_address,
+            sandbox_id=user.sandbox_id,
             prep_minutes=prep,
-            items=[item.model_dump() for item in data.items],
+            items=[item.model_dump(mode="json", exclude_none=True) for item in data.items],
             created_at=now,
             updated_at=now,
             **bill.model_dump(),
@@ -251,20 +277,32 @@ async def change(
     now: datetime,
     settings: Settings,
     partner: Order | None = None,
+    redis: Redis | None = None,
 ) -> None:
     target = data.status
     authorize(order, target, actor)
     # FIXED: Enforce the same pickup and drop sequence promised to both customers.
     if partner and order.batched_with == partner.id:
-        if target == Status.PICKED_UP and partner.status == Status.READY:
+        if target == Status.PICKED_UP and partner.status in (
+            Status.PLACED,
+            Status.ACCEPTED,
+            Status.READY,
+        ):
             first = await repository.first_pickups(db, [order.id])
             if first.get(order.id) == partner.id:
                 raise AppError("ROUTE_OUT_OF_ORDER", 409, "Collect the other order first")
         if target == Status.DELIVERED and (order.batch_last or partner.status != Status.PICKED_UP):
             raise AppError("ROUTE_OUT_OF_ORDER", 409, "Complete the earlier stop first")
+    if target == Status.DELIVERED:
+        if not actor or not redis:
+            raise AppError("SERVICE_UNAVAILABLE", 503, "Verification unavailable")
+        # The order lock makes verification and the terminal transition single-use.
+        await otp.verify(redis, order, actor, data.otp)
     if target in (Status.CANCELLED, Status.DELIVERED):
         await release_for_terminal(db, order, now)
     if target == Status.CANCELLED:
+        if order.payment_status == PaymentStatus.PENDING:
+            await menu.settle(db, order, now, paid=False)
         terms = policy(order, actor)
         order.cancelled_by = str(actor.id) if actor else "system"
         order.cancel_reason = data.reason or "unspecified"
@@ -275,7 +313,7 @@ async def change(
             order.payment_status = PaymentStatus.REFUND_PENDING
             await refund_original(db, order.id)
         order.next_dispatch_at = None
-    if target == Status.READY:
+    if target == Status.READY and not order.rider_id and order.dispatch_attempts == 0:
         order.next_dispatch_at = now
     setattr(order, target.value.lower() + "_at", now)
     order.status = target
@@ -289,7 +327,13 @@ async def change(
 
 
 async def transition(
-    db: Database, uid: UUID, actor: Actor, data: StatusInput, clock: Clock, settings: Settings
+    db: Database,
+    uid: UUID,
+    actor: Actor,
+    data: StatusInput,
+    clock: Clock,
+    settings: Settings,
+    redis: Redis,
 ) -> Order:
     async def work(session: AsyncSession) -> Order | None:
         previous = await find(session, uid)
@@ -303,7 +347,7 @@ async def transition(
         if order.batched_with != other:
             return None
         now = clock.now()
-        await change(session, order, actor, data, now, settings, partner)
+        await change(session, order, actor, data, now, settings, partner, redis)
         if partner and partner.batched_with == order.id:
             if order.status in (Status.CANCELLED, Status.DELIVERED):
                 partner.batched_with = None
@@ -328,7 +372,7 @@ async def transition(
 
 async def cleanup(db: Database, now: datetime, settings: Settings) -> tuple[int, int]:
     async def work(session: AsyncSession) -> tuple[int, int]:
-        expired = [] if settings.eval_enabled else await repository.overdue(session, now)
+        expired = await repository.overdue(session, now)
         for order in expired:
             await change(
                 session,

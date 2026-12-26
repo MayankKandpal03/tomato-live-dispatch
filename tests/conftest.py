@@ -171,6 +171,13 @@ def ping(client):
     return send
 
 
+async def status_body(client, customer, path, status):
+    body = {"status": status}
+    if status == "DELIVERED":
+        body["otp"] = (await client.get(path + "/otp", headers=bearer(customer))).json()["otp"]
+    return body
+
+
 def bearer(identity: dict) -> dict[str, str]:
     return {"Authorization": "Bearer " + identity["token"]}
 
@@ -189,10 +196,11 @@ def pay(client: AsyncClient, clock: AdjustableClock, service_settings: Settings)
         amount: int | None = None,
         age: int = 0,
         valid: bool = True,
+        event_type: str = "payment.succeeded",
     ):
         data = {"order_id": order["id"], "amount": order["total"] if amount is None else amount}
         raw = json.dumps(
-            {"id": event_id or str(uuid4()), "type": "payment.succeeded", "data": data}
+            {"id": event_id or str(uuid4()), "type": event_type, "data": data}
         ).encode()
         stamp = int(clock.now().timestamp()) - age
         secret = service_settings.webhook_secret.get_secret_value()

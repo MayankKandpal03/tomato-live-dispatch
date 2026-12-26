@@ -5,7 +5,7 @@ from sqlalchemy import insert, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.auth.models import Restaurant, Rider, Role, User
+from app.modules.auth.models import EVALUATION, Restaurant, Rider, Role, User
 from app.modules.auth.schemas import Register
 
 
@@ -19,13 +19,17 @@ async def insert_user(db: AsyncSession, data: Register, encoded: str) -> User:
         name=data.name,
         role=data.role,
         password_hash=encoded,
+        phone=data.phone,
+        age=data.age,
+        address=data.address,
+        vehicle=data.vehicle,
         home_lat=data.home_lat,
         home_lng=data.home_lng,
     )
     db.add(user)
     await db.flush()
     if data.role == Role.RIDER:
-        db.add(Rider(id=user.id, capacity=data.capacity))
+        db.add(Rider(id=user.id, capacity=data.capacity, max_load_g=data.max_load_g))
     elif data.role == Role.RESTAURANT:
         db.add(
             Restaurant(
@@ -33,6 +37,11 @@ async def insert_user(db: AsyncSession, data: Register, encoded: str) -> User:
                 name=data.name,
                 lat=data.lat,
                 lng=data.lng,
+                owner_name=data.owner_name,
+                description=data.description,
+                cuisine=data.cuisine,
+                opens_at=data.opens_at,
+                closes_at=data.closes_at,
                 avg_prep_minutes=data.avg_prep_minutes,
             )
         )
@@ -59,7 +68,7 @@ async def create_profiles(
     if not count:
         return []
     rows: list[dict[str, object]] = [
-        dict(role=role, name=f"{role.value} {n + 1}") for n in range(count)
+        dict(role=role, sandbox_id=EVALUATION, name=f"{role.value} {n + 1}") for n in range(count)
     ]
     if role == Role.CUSTOMER:
         for row in rows:
@@ -68,7 +77,10 @@ async def create_profiles(
         await db.scalars(insert(User).returning(User.id, sort_by_parameter_order=True), rows)
     )
     if role == Role.RIDER:
-        await db.execute(insert(Rider), [{"id": uid, "capacity": capacity} for uid in ids])
+        await db.execute(
+            insert(Rider),
+            [{"id": uid, "capacity": capacity, "sandbox_id": EVALUATION} for uid in ids],
+        )
     elif role == Role.RESTAURANT:
         await db.execute(
             insert(Restaurant),

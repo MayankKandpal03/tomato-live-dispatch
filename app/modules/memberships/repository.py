@@ -28,5 +28,5 @@ async def grant(db: AsyncSession, ids: list[UUID], start: datetime, end: datetim
         )
 
 
-def save(db: AsyncSession, uid: UUID, key: str, start: datetime, end: datetime) -> None:
-    db.add(Activation(customer_id=uid, key=key, starts_at=start, expires_at=end))
+def save(db: AsyncSession, uid: UUID, key: str, start: datetime, end: datetime, price: int) -> None:
+    db.add(Activation(customer_id=uid, key=key, starts_at=start, expires_at=end, price=price))

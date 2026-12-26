@@ -2,7 +2,7 @@
 import asyncio
 from uuid import UUID, uuid4
 
-from conftest import bearer
+from conftest import bearer, status_body
 from sqlalchemy import event
 
 from app.modules.admin.repository import invariants
@@ -163,7 +163,9 @@ async def test_batched_delivery_and_reviews(client, state, cohort, ready_order, 
     for status in ("PICKED_UP", "DELIVERED"):
         for path in (a, b):
             response = await client.post(
-                path + "/status", headers=bearer(first), json={"status": status}
+                path + "/status",
+                headers=bearer(first),
+                json=await status_body(client, customer, path, status),
             )
             assert response.status_code == 200
             if status == "DELIVERED":
@@ -240,7 +242,11 @@ async def test_batch_delivery_order(client, state, cohort, ready_order, assign, 
 
     async def stage(o, status):
         r = await client.post(
-            f"/api/orders/{o['id']}/status", headers=bearer(rider), json={"status": status}
+            f"/api/orders/{o['id']}/status",
+            headers=bearer(rider),
+            json=await status_body(
+                client, cohort["customers"][0], "/api/orders/" + o["id"], status
+            ),
         )
         return r.status_code
 
@@ -288,7 +294,7 @@ async def test_zone_counts_same_area(client, state, cohort, place, pay, ping, cl
     created = []
     shops = actors["restaurants"]
     for shop in [shops[0], shops[1], shops[1], shops[1]]:
-        item = await place(restaurant_id=shop["id"])
+        item = await place(restaurant_id=shop["id"], drop=point)
         await pay(item)
         for status in ("ACCEPTED", "READY"):
             response = await client.post(
@@ -399,7 +405,11 @@ async def test_completed_batch_evidence(client, state, cohort, ready_order, ping
         await assign(order, rider)
     for o, status in ((a, "PICKED_UP"), (b, "PICKED_UP"), (a, "DELIVERED")):
         res = await client.post(
-            "/api/orders/" + o["id"] + "/status", headers=bearer(rider), json={"status": status}
+            "/api/orders/" + o["id"] + "/status",
+            headers=bearer(rider),
+            json=await status_body(
+                client, cohort["customers"][0], "/api/orders/" + o["id"], status
+            ),
         )
         assert res.status_code == 200
     clock.advance(3600)

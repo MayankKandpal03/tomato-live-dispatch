@@ -9,7 +9,7 @@ from app.core.clock import Clock
 from app.core.config import Settings
 from app.core.db import Database
 from app.core.errors import AppError
-from app.modules.auth.models import Rider
+from app.modules.auth.models import EVALUATION, Rider
 from app.modules.auth.schemas import Actor
 from app.modules.dispatch import repository
 from app.modules.dispatch.models import Offer, OfferStatus
@@ -21,7 +21,10 @@ from app.modules.riders.location_store import fresh_point
 
 def available(order: Order) -> bool:
     return (
-        order.status == Status.READY
+        (
+            order.status == Status.READY
+            or (order.sandbox_id != EVALUATION and order.status in (Status.PLACED, Status.ACCEPTED))
+        )
         and order.rider_id is None
         and order.payment_status == PaymentStatus.PAID
     )
@@ -31,6 +34,7 @@ async def release(
     db: AsyncSession, order: Order, offer: Offer, rider: Rider, status: OfferStatus, now: datetime
 ) -> None:
     rider.reserved_slots -= 1
+    rider.load_g -= order.load_g
     offer.status = status
     offer.responded_at = now
     order.next_dispatch_at = now if status != OfferStatus.CANCELLED else None
@@ -43,7 +47,8 @@ async def release_for_terminal(db: AsyncSession, order: Order, now: datetime) ->
     if order.rider_id:
         rider = await repository.locked_rider(db, order.rider_id)
         rider.active_orders -= 1
-    elif order.status == Status.READY and (offer := await repository.pending(db, order.id)):
+        rider.load_g -= order.load_g
+    elif offer := await repository.pending(db, order.id):
         rider = await repository.locked_rider(db, offer.rider_id)
         await release(db, order, offer, rider, OfferStatus.CANCELLED, now)
 
@@ -111,6 +116,13 @@ async def respond(
                 result = OfferStatus.REPLACED
             elif action == OfferStatus.REPLACED:
                 return target, None, offer.status
+        if action == OfferStatus.ACCEPTED and (
+            not rider.is_active
+            or rider.active_orders >= min(2, rider.capacity)
+            or rider.load_g > rider.max_load_g
+            or rider.sandbox_id != order.sandbox_id
+        ):
+            result = OfferStatus.REPLACED
         now = await repository.wall_time(session)
         if now >= offer.expires_at:
             result = OfferStatus.EXPIRED

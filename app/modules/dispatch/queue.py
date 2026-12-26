@@ -30,6 +30,12 @@ async def enqueue(redis: Redis, uid: UUID, attempt: int) -> None:
 
 
 async def reconcile(db: Database, redis: Redis, clock: Clock) -> None:
+    # If the consumer is behind, replaying every outstanding round every five
+    # seconds can fill the stream with duplicates faster than it can drain.
+    if await redis.exists(STREAM):
+        groups = await redis.xinfo_groups(STREAM)
+        if any(g["name"] == GROUP.encode() and (g.get("lag") or 0) >= 50 for g in groups):
+            return
     tasks = await db.transaction(lambda s: repository.claim(s, clock.now()))
     if tasks:
         async with redis.pipeline(transaction=False) as pipe:
@@ -54,9 +60,10 @@ async def window(
     ready: dict[UUID, Order] = {}
 
     async def inspect(rows: list[Message]) -> None:
-        for _, fields in rows:
-            uid = UUID(fields[b"order_id"].decode())
-            order = await db.transaction(partial(orders.get, uid=uid))
+        ids = [UUID(fields[b"order_id"].decode()) for _, fields in rows]
+        snapshots = await db.transaction(partial(orders.by_ids, ids=ids))
+        for uid, (_, fields) in zip(ids, rows, strict=True):
+            order = snapshots.get(uid)
             if (
                 order
                 and service.available(order)
@@ -136,6 +143,8 @@ async def consume(db: Database, redis: Redis, clock: Clock, settings: Settings) 
             except (ValueError, KeyError, TypeError):
                 # Malformed rows must still reach the dead-letter handler.
                 pass
+        # Only greedy matches need to commit in priority order.
+        if any(candidate is not None for candidate, _ in proposals.values()):
             outcomes = [await process(message, fields) for message, fields in messages]
         else:
             outcomes = await asyncio.gather(*(process(msg, fields) for msg, fields in messages))

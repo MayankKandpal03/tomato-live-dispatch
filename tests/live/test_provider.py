@@ -11,10 +11,11 @@ pytestmark = pytest.mark.live
 def provider():
     # Read deployment options before the ordinary client fixture isolates its environment.
     config = Settings()
-    if not (
-        config.llm_provider == "cloudflare" and config.cloudflare_account_id and config.llm_api_key
+    if not config.llm_api_key or not (
+        config.llm_provider == "groq"
+        or (config.llm_provider == "cloudflare" and config.cloudflare_account_id)
     ):
-        pytest.skip("Set LLM_PROVIDER, CLOUDFLARE_ACCOUNT_ID and LLM_API_KEY privately")
+        pytest.skip("Configure Groq or Cloudflare credentials privately")
 
     def configure(state):
         state.settings.llm_provider = config.llm_provider

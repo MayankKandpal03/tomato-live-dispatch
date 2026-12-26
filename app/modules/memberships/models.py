@@ -19,6 +19,7 @@ class Membership(Base):
 class Activation(Base):
     __tablename__ = "activations"
     customer_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    price: Mapped[int] = mapped_column(server_default="0")
     key: Mapped[str] = mapped_column(primary_key=True)
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

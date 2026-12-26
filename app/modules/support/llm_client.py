@@ -19,6 +19,7 @@ duration = Histogram("support_provider_seconds", "Provider HTTP duration")
 outcomes = Counter("support_provider_choices", "Tool selection outcomes", ["outcome"])
 
 MODEL = "@cf/openai/gpt-oss-20b"
+GROQ_MODELS = ("openai/gpt-oss-20b", "openai/gpt-oss-120b")
 TOOLS = {
     "get_order": "Read the order status.",
     "get_timeline": "Read recent stages.",
@@ -56,13 +57,23 @@ class LLMClient:
         settings = self.settings
         account = settings.cloudflare_account_id
         key = settings.llm_api_key
-        if (
-            settings.llm_provider != "cloudflare"
-            or not account
-            or not re.fullmatch("[a-fA-F0-9]{32}", account)
-            or not key
-            or settings.llm_model not in (None, MODEL)
+        if not key:
+            return []
+        # Keep provider URLs fixed so configuration cannot redirect the API key.
+        if settings.llm_provider == "groq" and settings.llm_model in (None, *GROQ_MODELS):
+            url = "https://api.groq.com/openai/v1/chat/completions"
+            model = settings.llm_model or GROQ_MODELS[0]
+            limit_field = "max_completion_tokens"
+        elif (
+            settings.llm_provider == "cloudflare"
+            and account
+            and re.fullmatch("[a-fA-F0-9]{32}", account)
+            and settings.llm_model in (None, MODEL)
         ):
+            url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1/chat/completions"
+            model = MODEL
+            limit_field = "max_tokens"
+        else:
             return []
         selection = (intent, locale)
         loop = asyncio.get_running_loop()
@@ -71,10 +82,9 @@ class LLMClient:
             return self.cache[selection]
         if self.blocked_until > loop.time() or self.exhausted == datetime.now(UTC).date():
             return []
-        url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1/chat/completions"
         prompt = "Select order tools only. No prose. Intent: " + intent + ". Language: " + locale
         body = {
-            "model": MODEL,
+            "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "tools": [
                 {
@@ -92,7 +102,7 @@ class LLMClient:
                 for name, desc in TOOLS.items()
             ],
             "tool_choice": "required",
-            "max_tokens": 384,
+            limit_field: 384,
             "reasoning_effort": "low",
         }
         # FIXED: Only the first request for an intent and language spends quota.

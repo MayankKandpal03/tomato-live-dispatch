@@ -7,7 +7,7 @@ from app.core.rate_limit import limit
 from app.modules.auth.deps import DB, RiderUser
 from app.modules.dispatch import queue, repository
 from app.modules.dispatch.models import OfferStatus
-from app.modules.dispatch.schemas import Pending, Response
+from app.modules.dispatch.schemas import OfferDetails, Pending, Response
 from app.modules.dispatch.service import respond
 from app.modules.riders import jobs, service
 from app.modules.riders.schemas import Ping
@@ -54,6 +54,13 @@ async def offers(id: UUID, actor: RiderUser, db: DB) -> Pending:
     return await db.transaction(lambda session: repository.listing(session, id))
 
 
+@router.get("/{id}/offers/details")
+async def offer_details(id: UUID, actor: RiderUser, db: DB) -> list[OfferDetails]:
+    """Only the invited rider can preview both route points, distance, weight and deadline."""
+    service.check_rider(id, actor)
+    return await db.transaction(lambda s: repository.details(s, id))
+
+
 @router.post("/{id}/offers/{offerId}/accept", summary="Accept a delivery offer")
 async def accept(id: UUID, offerId: UUID, actor: RiderUser, db: DB, request: Request) -> Response:
     """
@@ -61,7 +68,7 @@ async def accept(id: UUID, offerId: UUID, actor: RiderUser, db: DB, request: Req
     Send no body. A successful retry returns the same `order_id`. An expired or replaced offer
     returns 409.
 
-    The assigned order stays `READY` until pickup.
+    Assignment does not advance the kitchen stage. Pickup requires READY.
     """
     service.check_rider(id, actor)
     state = request.app.state

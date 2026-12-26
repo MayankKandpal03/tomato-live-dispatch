@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from typing import Any
 
 from fastapi import FastAPI
 
@@ -58,22 +59,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await db.engine.dispose()
 
 
-# UPDATED: Keep mutable application state scoped to each app instance.
-def create_app(settings: Settings, clock: Clock) -> FastAPI:
-    app = FastAPI(
-        title="Tomato Live",
-        description=(
-            "Follow an order from checkout to delivery. Register or log in, then paste the "
-            "access token into **Authorize**. Switch tokens when changing roles.\n\n"
-            "Use integer paise for money, metres for distance and seconds for ETA. "
-            "Errors include `error.code`, `message`, `details` and `request_id`. "
-            "Quote the `X-Request-ID` when reporting a failed request.\n\n"
-            "[Reading guide and delivery walkthrough]"
-            "(https://github.com/MayankKandpal03/tomato-live-dispatch#reading-guide)"
-        ),
-        lifespan=lifespan,
-        responses={422: {"model": ErrorResponse}, "default": {"model": ErrorResponse}},
-    )
+options: dict[str, Any] = dict(
+    title="Tomato Live",
+    description=(
+        "Follow an order from checkout to delivery. Register or log in, then paste the "
+        "access token into **Authorize**. Switch tokens when changing roles.\n\n"
+        "Use integer paise for money, metres for distance and seconds for ETA. "
+        "Errors include `error.code`, `message`, `details` and `request_id`. "
+        "Quote the `X-Request-ID` when reporting a failed request.\n\n"
+        "[Reading guide and delivery walkthrough]"
+        "(https://github.com/MayankKandpal03/tomato-live-dispatch#reading-guide)"
+    ),
+    lifespan=lifespan,
+    responses={422: {"model": ErrorResponse}, "default": {"model": ErrorResponse}},
+)
+
+
+def configure(app: FastAPI, settings: Settings, clock: Clock) -> None:
     app.state.settings = settings
     app.state.clock = clock
     install_http(app, settings)
@@ -94,9 +96,17 @@ def create_app(settings: Settings, clock: Clock) -> FastAPI:
     socketio_gateway.install(app)
     if settings.eval_enabled:
         app.include_router(evaluation.router)
-        if settings.demo_enabled:
-            app.include_router(demo.router)
-    return app
+    if settings.demo_enabled:
+        app.include_router(demo.router)
 
 
-asgi = create_app(Settings(), Clock())
+def create_app(settings: Settings, clock: Clock) -> FastAPI:
+    instance = FastAPI(**options)
+    configure(instance, settings, clock)
+    return instance
+
+
+# Platform discovery expects a module-level FastAPI constructor.
+app = FastAPI(**options)
+configure(app, Settings(), Clock())
+asgi = app

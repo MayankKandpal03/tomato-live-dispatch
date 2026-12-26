@@ -12,6 +12,7 @@ from app.core.logging import logger
 from app.core.probes import HEARTBEAT
 from app.core.redis import redis_client
 from app.modules.dispatch import queue
+from app.modules.orders import otp
 from app.modules.orders.service import cleanup
 from app.modules.payments.service import settle_refunds
 from app.modules.riders.jobs import expire_riders, reoffer_offline
@@ -48,7 +49,8 @@ async def run_worker(
         jobs.create_task(periodic(stop, 1, lambda: queue.reconcile(db, redis, clock)))
         jobs.create_task(periodic(stop, 0.3, lambda: relay(db, redis, clock)))
         jobs.create_task(periodic(stop, 60, lambda: scan(db, redis, settings, clock.now())))
-        jobs.create_task(periodic(stop, 60, lambda: cleanup(db, clock.now(), settings)))
+        jobs.create_task(periodic(stop, 2, lambda: otp.scan(db, redis, clock.now())))
+        jobs.create_task(periodic(stop, 5, lambda: cleanup(db, clock.now(), settings)))
         jobs.create_task(periodic(stop, 1, lambda: settle_refunds(db, clock.now())))
         jobs.create_task(
             periodic(

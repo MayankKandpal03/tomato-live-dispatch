@@ -40,11 +40,17 @@ class Order(Base):
         ),
         Index("customer_orders", "customer_id", "created_at", "id"),
         Index("kitchen_orders", "restaurant_id", "status"),
-        Index("rider_orders", "rider_id", postgresql_where=text("status IN ('READY','PICKED_UP')")),
+        Index(
+            "rider_orders",
+            "rider_id",
+            postgresql_where=text(
+                "status IN ('PLACED','ACCEPTED','READY','PICKED_UP') AND rider_id IS NOT NULL"
+            ),
+        ),
         Index(
             "due_dispatch",
             "next_dispatch_at",
-            postgresql_where=text("status='READY' AND rider_id IS NULL"),
+            postgresql_where=text("next_dispatch_at IS NOT NULL AND rider_id IS NULL"),
         ),
     )
     id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -55,6 +61,9 @@ class Order(Base):
     payment_status: Mapped[PaymentStatus] = mapped_column(
         Enum(PaymentStatus, native_enum=False, create_constraint=True)
     )
+    sandbox_id: Mapped[UUID | None]
+    load_g: Mapped[int] = mapped_column(server_default="0")
+    pickup_address: Mapped[str | None]
     items: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     subtotal: Mapped[Money]
     delivery_fee: Mapped[Money]

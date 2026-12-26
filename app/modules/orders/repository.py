@@ -88,6 +88,8 @@ async def listing(
     }.get(actor.role)
     if column is not None:
         query = query.where(column == actor.id)
+    if actor.role == Role.RESTAURANT:
+        query = query.where((Order.payment_status != PaymentStatus.PENDING) | (Order.load_g == 0))
     if cursor:
         query = query.where(tuple_(Order.created_at, Order.id) < cursor)
     rows = await db.scalars(
@@ -132,7 +134,8 @@ async def active_for(db: AsyncSession, riders: list[UUID]) -> list[Order]:
     return list(
         await db.scalars(
             select(Order).where(
-                Order.rider_id.in_(riders), Order.status.in_([Status.READY, Status.PICKED_UP])
+                Order.rider_id.in_(riders),
+                Order.status.not_in([Status.DELIVERED, Status.CANCELLED]),
             )
         )
     )
@@ -143,7 +146,7 @@ async def flag_offline(db: AsyncSession, previous: Order, now: datetime) -> None
     if (
         order
         and order.rider_id == previous.rider_id
-        and order.status in (Status.READY, Status.PICKED_UP)
+        and order.status not in (Status.DELIVERED, Status.CANCELLED)
     ):
         await record(db, order, "RIDER_OFFLINE", now)
 

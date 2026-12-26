@@ -28,7 +28,10 @@ outcomes = Counter("payment_events", "Verified payment outcomes", ["outcome"])
                         "required": ["id", "type", "data"],
                         "properties": {
                             "id": Event.model_json_schema()["properties"]["id"],
-                            "type": {"type": "string", "const": "payment.succeeded"},
+                            "type": {
+                                "type": "string",
+                                "enum": ["payment.succeeded", "payment.failed"],
+                            },
                             "data": Charge.model_json_schema(),
                         },
                     },
@@ -54,7 +57,8 @@ async def webhook(
     equal to the order total in paise.
 
     The default time tolerance is 300 seconds. Invalid signatures return 401 and repeated event
-    IDs return 409 by default. A valid charge permits the restaurant to accept the order.
+    IDs return 409 by default. Payment commits stock and queues dispatch.
+    A signed payment.failed event with the same order and amount releases a pending hold.
     """
     state = request.app.state
     settings = state.settings
@@ -70,12 +74,14 @@ async def webhook(
     )
     try:
         event = Event.model_validate_json(raw)
-        if event.type != "payment.succeeded":
+        if event.type not in ("payment.succeeded", "payment.failed"):
             return {"ignored": True}
         charge = Charge.model_validate(event.data)
     except ValidationError:
         raise AppError("VALIDATION_ERROR", 422, "Invalid payment event") from None
-    result = await service.apply(db, event.id, digest, charge, now)
+    result = await service.apply(
+        db, event.id, digest, charge, now, settings, failed=event.type == "payment.failed"
+    )
     outcomes.labels(result).inc()
     if result == "DUPLICATE":
         if settings.webhook_duplicate_status == 409:

@@ -9,7 +9,7 @@ from app.core.geo import distance_m
 from app.modules.auth.models import Rider
 from app.modules.auth.schemas import Point
 from app.modules.dispatch.models import Offer, OfferStatus
-from app.modules.dispatch.schemas import OfferView, Pending
+from app.modules.dispatch.schemas import OfferDetails, OfferView, Pending
 from app.modules.orders.models import Order, OrderEvent, PaymentStatus, Status
 
 
@@ -49,6 +49,31 @@ async def owner(db: AsyncSession, uid: UUID, rider: UUID) -> tuple[Order, Offer]
         )
     ).one_or_none()
     return (row[0], row[1]) if row else None
+
+
+async def details(db: AsyncSession, rider: UUID) -> list[OfferDetails]:
+    rows = await db.execute(
+        select(Order, Offer)
+        .join(Offer, Offer.order_id == Order.id)
+        .where(
+            Offer.rider_id == rider,
+            Offer.status == OfferStatus.PENDING,
+            Offer.expires_at > func.clock_timestamp(),
+        )
+        .order_by(Offer.expires_at)
+    )
+    return [
+        OfferDetails(
+            order_id=o.id,
+            offer_id=f.id,
+            expires_at=f.expires_at,
+            load_g=o.load_g,
+            distance_m=o.distance_m,
+            pickup=Point(lat=o.pickup_lat, lng=o.pickup_lng),
+            drop=Point(lat=o.drop_lat, lng=o.drop_lng),
+        )
+        for o, f in rows
+    ]
 
 
 async def offered_radius(db: AsyncSession, offer: Offer, normal: float) -> float:
@@ -94,13 +119,13 @@ async def claim(db: AsyncSession, now: datetime) -> list[tuple[UUID, int]]:
     orders = await db.scalars(
         select(Order)
         .where(
-            Order.status == Status.READY,
+            Order.status.in_([Status.PLACED, Status.ACCEPTED, Status.READY]),
             Order.payment_status == PaymentStatus.PAID,
             Order.rider_id.is_(None),
             Order.next_dispatch_at <= now,
             ~exists,
         )
-        .order_by(Order.ready_at, Order.id)
+        .order_by(Order.next_dispatch_at, Order.paid_at, Order.id)
         .limit(200)
         .with_for_update(skip_locked=True)
     )
@@ -115,24 +140,40 @@ load = Rider.active_orders + Rider.reserved_slots
 
 
 async def eligible(
-    db: AsyncSession, uid: UUID, riders: list[UUID], cooldown: int
+    db: AsyncSession,
+    uid: UUID,
+    riders: list[UUID],
+    cooldown: int,
+    grams: int,
+    sandbox_id: UUID | None,
 ) -> dict[UUID, tuple[int, int]]:
     recent = select(Offer.rider_id).where(
         Offer.order_id == uid, Offer.responded_at > func.now() - timedelta(seconds=cooldown)
     )
     rows = await db.execute(
         select(Rider.id, load, Rider.capacity - load).where(
-            Rider.id.in_(riders), Rider.is_active, load < Rider.capacity, Rider.id.not_in(recent)
+            Rider.id.in_(riders),
+            Rider.is_active,
+            load < Rider.capacity,
+            Rider.load_g + grams <= Rider.max_load_g,
+            Rider.sandbox_id == sandbox_id,
+            Rider.id.not_in(recent),
         )
     )
     return {rider_id: (count, free) for rider_id, count, free in rows}
 
 
-async def reserve(db: AsyncSession, rider: UUID) -> bool:
+async def reserve(db: AsyncSession, rider: UUID, order: Order) -> bool:
     row = await db.scalar(
         update(Rider)
-        .where(Rider.id == rider, Rider.is_active, load < Rider.capacity)
-        .values(reserved_slots=Rider.reserved_slots + 1)
+        .where(
+            Rider.id == rider,
+            Rider.is_active,
+            load < Rider.capacity,
+            Rider.load_g + order.load_g <= Rider.max_load_g,
+            Rider.sandbox_id == order.sandbox_id,
+        )
+        .values(reserved_slots=Rider.reserved_slots + 1, load_g=Rider.load_g + order.load_g)
         .returning(Rider.id)
     )
     return row is not None
@@ -148,16 +189,17 @@ async def locked_offer(db: AsyncSession, uid: UUID) -> Offer:
 
 # ADDED: Read load and proposed pairing before the final order, offer and rider locks.
 async def pressure(
-    db: AsyncSession, origin: Point, radius: float, riders: list[UUID]
+    db: AsyncSession, origin: Point, radius: float, riders: list[UUID], sandbox_id: UUID | None
 ) -> tuple[int, int]:
     # FIXED: Count distinct pickup points in the same circle as rider supply.
     rows = await db.execute(
         select(Order.pickup_lat, Order.pickup_lng, func.count())
         .where(
-            Order.status == Status.READY,
+            Order.status.in_([Status.PLACED, Status.ACCEPTED, Status.READY]),
             Order.rider_id.is_(None),
             Order.next_dispatch_at.is_not(None),
             Order.payment_status == PaymentStatus.PAID,
+            Order.sandbox_id == sandbox_id,
             func.abs(Order.pickup_lat - origin.lat) <= radius / 110000,
         )
         .group_by(Order.pickup_lat, Order.pickup_lng)
@@ -166,7 +208,9 @@ async def pressure(
         n for lat, lng, n in rows if distance_m(origin, Point(lat=lat, lng=lng)) <= radius
     )
     slots = await db.scalar(
-        select(func.sum(Rider.capacity - load)).where(Rider.id.in_(riders), Rider.is_active)
+        select(func.sum(Rider.capacity - load)).where(
+            Rider.id.in_(riders), Rider.is_active, Rider.sandbox_id == sandbox_id
+        )
     )
     return waiting or 0, slots or 0
 
@@ -175,7 +219,9 @@ async def partners(db: AsyncSession, riders: list[UUID]) -> dict[UUID, Order]:
     rows = await db.scalars(
         select(Order)
         .where(
-            Order.status == Status.READY, Order.rider_id.in_(riders), Order.batched_with.is_(None)
+            Order.status.in_([Status.PLACED, Status.ACCEPTED, Status.READY]),
+            Order.rider_id.in_(riders),
+            Order.batched_with.is_(None),
         )
         .order_by(Order.assigned_at.desc())
     )
