@@ -4,6 +4,31 @@ import re
 from conftest import bearer
 
 
+def test_documented_requests(settings, clock):
+    from app.main import create_app
+    from app.modules.auth.schemas import Login, Register
+    from app.modules.eval.schemas import ActorRequest
+    from app.modules.orders.schemas import OrderInput, StatusInput
+    from app.modules.riders.schemas import Ping
+    from app.modules.support.schemas import Question
+
+    settings.eval_enabled = settings.demo_enabled = True
+    schema = create_app(settings, clock).openapi()
+    for operations in schema["paths"].values():
+        for operation in operations.values():
+            assert operation.get("description"), operation["operationId"]
+    for model in (Login, Register, ActorRequest, OrderInput, StatusInput, Ping, Question):
+        for example in schema["components"]["schemas"][model.__name__]["examples"]:
+            model.model_validate(example)
+    receipt = schema["paths"]["/api/orders"]["post"]["responses"]["201"]
+    assert "Idempotent-Replayed" in receipt["headers"]
+    stream = schema["paths"]["/api/orders/{id}/track"]["get"]
+    assert [p["name"] for p in stream["parameters"]] == ["id"]
+    assert (
+        "event: snapshot" in stream["responses"]["200"]["content"]["text/event-stream"]["example"]
+    )
+
+
 async def test_contract(client, cohort):
     schema = (await client.get("/openapi.json")).json()
     paths = {re.sub(r"\{[^}]+\}", "{}", path): methods for path, methods in schema["paths"].items()}

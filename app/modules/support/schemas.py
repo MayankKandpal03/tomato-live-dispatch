@@ -2,7 +2,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from app.core.middleware import RequestBody
 from app.modules.auth.schemas import Point
@@ -10,6 +10,12 @@ from app.modules.orders.models import Status
 
 
 class Question(RequestBody):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"question": "Where is my order?"}, {"question": "Why is it late?"}]
+        }
+    )
+
     question: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
     ]

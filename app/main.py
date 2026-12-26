@@ -62,6 +62,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create_app(settings: Settings, clock: Clock) -> FastAPI:
     app = FastAPI(
         title="Tomato Live",
+        description=(
+            "Follow an order from checkout to delivery. Register or log in, then paste the "
+            "access token into **Authorize**. Switch tokens when changing roles.\n\n"
+            "Use integer paise for money, metres for distance and seconds for ETA. "
+            "Errors include `error.code`, `message`, `details` and `request_id`. "
+            "Quote the `X-Request-ID` when reporting a failed request.\n\n"
+            "[Reading guide and delivery walkthrough]"
+            "(https://github.com/MayankKandpal03/tomato-live-dispatch#reading-guide)"
+        ),
         lifespan=lifespan,
         responses={422: {"model": ErrorResponse}, "default": {"model": ErrorResponse}},
     )

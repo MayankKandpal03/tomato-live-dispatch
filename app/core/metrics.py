@@ -16,8 +16,17 @@ lag = Gauge("dispatch_lag", "Undelivered messages in the dispatch group")
 length = Gauge("dispatch_stream_length", "Retained dispatch messages")
 
 
-@router.get("/metrics", response_class=Response)
+@router.get(
+    "/metrics",
+    response_class=Response,
+    summary="Read Prometheus metrics",
+    responses={200: {"content": {"text/plain": {"schema": {"type": "string"}}}}},
+)
 async def metrics(request: Request) -> Response:
+    """
+    Read gateway counters, tracking connections, timings and Redis queue gauges on the API
+    origin. The combined site keeps this endpoint internal.
+    """
     from app.modules.dispatch.queue import GROUP, STREAM
 
     redis = request.app.state.redis

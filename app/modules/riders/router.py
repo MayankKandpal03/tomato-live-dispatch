@@ -15,8 +15,13 @@ from app.modules.riders.schemas import Ping
 router = APIRouter(prefix="/api/riders", tags=["Riders"])
 
 
-@router.post("/{id}/location")
+@router.post("/{id}/location", summary="Send a rider location")
 async def location(id: UUID, data: Ping, actor: RiderUser, request: Request) -> dict[str, bool]:
+    """
+    Use your own rider ID and token. Send coordinates every five seconds. The optional `ts` is a
+    Unix timestamp in seconds. A delayed fix can renew presence without replacing a newer
+    position. Dispatch requires both a recent fix and a heartbeat.
+    """
     state = request.app.state
     service.check_rider(id, actor)
     await limit(request, "location", id)
@@ -24,8 +29,13 @@ async def location(id: UUID, data: Ping, actor: RiderUser, request: Request) -> 
     return {"received": True, "online": True}
 
 
-@router.post("/{id}/offline")
+@router.post("/{id}/offline", summary="End a rider shift")
 async def offline(id: UUID, actor: RiderUser, db: DB, request: Request) -> dict[str, bool]:
+    """
+    Use your own rider ID and token with no request body. Sign-off removes search eligibility
+    and releases pending offers for redispatch. Accepted deliveries stay assigned.
+    A rider who stops sending pings goes offline after 60 seconds.
+    """
     service.check_rider(id, actor)
     await limit(request, "location", id)
     state = request.app.state
@@ -34,14 +44,25 @@ async def offline(id: UUID, actor: RiderUser, db: DB, request: Request) -> dict[
 
 
 # ADDED: Filter on both the JWT subject and the offer's owner.
-@router.get("/{id}/offers")
+@router.get("/{id}/offers", summary="List pending rider offers")
 async def offers(id: UUID, actor: RiderUser, db: DB) -> Pending:
+    """
+    The rider named in the path receives unexpired offers. Use the returned `offer_id` when
+    accepting or declining. An empty list means there is no pending offer.
+    """
     service.check_rider(id, actor)
     return await db.transaction(lambda session: repository.listing(session, id))
 
 
-@router.post("/{id}/offers/{offerId}/accept")
+@router.post("/{id}/offers/{offerId}/accept", summary="Accept a delivery offer")
 async def accept(id: UUID, offerId: UUID, actor: RiderUser, db: DB, request: Request) -> Response:
+    """
+    The offered rider must accept within 30 seconds of dispatch and still have a fresh location.
+    Send no body. A successful retry returns the same `order_id`. An expired or replaced offer
+    returns 409.
+
+    The assigned order stays `READY` until pickup.
+    """
     service.check_rider(id, actor)
     state = request.app.state
     uid, _ = await respond(
@@ -56,8 +77,12 @@ async def accept(id: UUID, offerId: UUID, actor: RiderUser, db: DB, request: Req
     return Response(order_id=uid)
 
 
-@router.post("/{id}/offers/{offerId}/decline")
+@router.post("/{id}/offers/{offerId}/decline", summary="Decline a delivery offer")
 async def decline(id: UUID, offerId: UUID, actor: RiderUser, db: DB, request: Request) -> Response:
+    """
+    The offered rider sends no body. Declining releases the reservation and queues another
+    match. A closed offer returns 409.
+    """
     service.check_rider(id, actor)
     uid, attempt = await respond(db, offerId, OfferStatus.DECLINED, actor)
     if attempt is not None:

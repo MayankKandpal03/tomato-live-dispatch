@@ -27,13 +27,18 @@ async def ready(db: Database, redis: Redis, seconds: int) -> bool:
         return False
 
 
-@router.get("/health")
+@router.get("/health", summary="Check process health")
 async def health() -> dict[str, str]:
+    """Public liveness probe. A healthy process can still be waiting for its database or worker."""
     return {"status": "ok"}
 
 
-@router.get("/ready")
+@router.get("/ready", summary="Check readiness")
 async def readiness(request: Request) -> dict[str, str]:
+    """
+    Public probe. A 200 requires current migrations, Redis and a live dispatch heartbeat. Retry
+    a 503 after the delay in `Retry-After`.
+    """
     state = request.app.state
     if not await ready(state.db, state.redis, state.settings.statement_timeout_seconds):
         raise AppError("SERVICE_UNAVAILABLE", 503, "Service unavailable")

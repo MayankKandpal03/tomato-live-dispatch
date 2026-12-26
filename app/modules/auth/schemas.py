@@ -3,7 +3,15 @@ from datetime import datetime
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, EmailStr, Field, StringConstraints, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from app.core.middleware import RequestBody, StoredText
 from app.modules.auth.models import Role
@@ -20,6 +28,14 @@ class Point(RequestBody):
 
 
 class Login(RequestBody):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {"email": "customer@example.com", "password": "replace-with-your-password"}
+            ]
+        }
+    )
+
     email: EmailStr
     password: str = Field(min_length=1, max_length=256, repr=False)
 
@@ -30,6 +46,19 @@ class Login(RequestBody):
 
 
 class Register(Login):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "role": "customer",
+                    "name": "Demo customer",
+                    "email": "customer@example.com",
+                    "password": "replace-with-your-password",
+                }
+            ]
+        }
+    )
+
     name: Name
     role: Literal[Role.CUSTOMER, Role.RESTAURANT, Role.RIDER]
     password: str = Field(min_length=8, max_length=256, repr=False)

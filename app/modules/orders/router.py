@@ -23,15 +23,35 @@ from app.modules.orders.schemas import (
 router = APIRouter(prefix="/api/orders", tags=["Orders"])
 
 
-@router.post("/quote")
+@router.post("/quote", summary="Calculate an order total")
 async def quote(data: OrderInput, request: Request, actor: Customer, db: DB) -> Quote:
+    """
+    Customers supply an open restaurant, items priced in paise and a drop point or saved home.
+    Replace the sample restaurant ID with one from the restaurant list. Quoting creates no
+    order.
+    """
     result = await db.transaction(
         lambda s: service.quote(s, actor, data, request.app.state.clock.now())
     )
     return result[0]
 
 
-@router.post("", status_code=201, response_model=OrderView)
+@router.post(
+    "",
+    status_code=201,
+    response_model=OrderView,
+    summary="Place an order",
+    responses={
+        201: {
+            "headers": {
+                "Idempotent-Replayed": {
+                    "description": "Present with value true when returning a stored receipt.",
+                    "schema": {"type": "string", "enum": ["true"]},
+                }
+            }
+        }
+    },
+)
 async def create(
     request: Request,
     response: Response,
@@ -40,6 +60,13 @@ async def create(
     db: DB,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
 ) -> dict[str, Any]:
+    """
+    Customers send the quoted basket and a new `Idempotency-Key` of 1–128 printable ASCII
+    characters without spaces. Use `expected_total` to detect a price change.
+
+    For 48 hours, retrying the same body and key returns the original 201 receipt. Changing
+    the body under that key returns 422. Read the order by ID for its current status.
+    """
     state = request.app.state
     await limit(request, "orders", actor.id)
     body, replay = await service.create(
@@ -50,32 +77,53 @@ async def create(
     return body
 
 
-@router.get("")
+@router.get("", summary="List visible orders")
 async def listing(
     request: Request,
     actor: CurrentUser,
     cursor: str | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> OrderPage:
+    """
+    Customers, restaurants and riders see their own orders. Admins can see all orders. Results
+    are newest first. Pass `next_cursor` as `cursor` for the next page.
+    """
     state = request.app.state
     return await service.listing(state, actor, cursor, limit)
 
 
-@router.get("/{order_id}")
+@router.get("/{order_id}", summary="Read the current order")
 async def get_order(order_id: UUID, request: Request, actor: CurrentUser, db: DB) -> OrderView:
+    """
+    The owning customer, restaurant, assigned rider and admins can read the order. `total` is in
+    paise. `eta_seconds` is the remaining estimate and `eta_at` is UTC. A missing or hidden
+    order returns 404.
+    """
     order = await db.transaction(lambda s: service.find(s, order_id, actor))
     return (await service.current(request.app.state, order))[0]
 
 
-@router.get("/{order_id}/cancellation-policy")
+@router.get("/{order_id}/cancellation-policy", summary="Preview a cancellation")
 async def cancellation(order_id: UUID, actor: CurrentUser, db: DB) -> CancellationPolicy:
+    """
+    An order participant or admin can check `allowed`, the fee and the refundable amount in
+    paise. The status endpoint checks permission again when you submit `CANCELLED`.
+    """
     return policy(await db.transaction(lambda s: service.find(s, order_id, actor)), actor)
 
 
-@router.post("/{order_id}/status")
+@router.post("/{order_id}/status", summary="Change an order’s status")
 async def transition(
     order_id: UUID, data: StatusInput, request: Request, actor: CurrentUser, db: DB
 ) -> OrderView:
+    """
+    The restaurant moves a paid order from `PLACED` to `ACCEPTED`, then to `READY`. Dispatch
+    starts after the ready change commits. The assigned rider posts `PICKED_UP`, then
+    `DELIVERED`.
+
+    The customer may cancel while `PLACED`. The restaurant may cancel before pickup. Admins may
+    perform legal transitions. An unpaid acceptance or an invalid transition returns 409.
+    """
     state = request.app.state
     result = await service.transition(db, order_id, actor, data, state.clock, state.settings)
     if result.status == Status.READY:

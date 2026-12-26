@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from app.core.middleware import RequestBody, StoredText
 from app.modules.auth.schemas import Name, Point
@@ -22,6 +22,18 @@ class Item(RequestBody):
 
 
 class OrderInput(RequestBody):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "restaurant_id": "4f8cafa6-4425-457c-953c-46e981760635",
+                    "items": [{"name": "Roll", "price": 18000, "quantity": 2}],
+                    "drop": {"lat": 28.62, "lng": 77.21},
+                }
+            ]
+        }
+    )
+
     restaurant_id: UUID
     items: list[Item] = Field(min_length=1, max_length=50)
     drop: Point | None = Field(
@@ -81,6 +93,18 @@ class OrderPage(BaseModel):
 
 
 class StatusInput(RequestBody):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {"status": "ACCEPTED"},
+                {"status": "READY"},
+                {"status": "PICKED_UP"},
+                {"status": "DELIVERED"},
+                {"status": "CANCELLED"},
+            ]
+        }
+    )
+
     status: Status
     reason: StoredText | None = Field(None, max_length=500)
 

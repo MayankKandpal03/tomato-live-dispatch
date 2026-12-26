@@ -3,12 +3,14 @@ from datetime import datetime
 from typing import Self
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.modules.auth.schemas import Point
 
 
 class Ping(Point):
+    model_config = ConfigDict(json_schema_extra={"examples": [{"lat": 28.61, "lng": 77.2}]})
+
     ts: int | None = Field(default=None, ge=0, le=253402300799, strict=True)
 
     @model_validator(mode="after")

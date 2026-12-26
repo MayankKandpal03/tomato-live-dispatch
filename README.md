@@ -4,7 +4,7 @@
 
 Tomato Live handles food delivery in one city. Restaurants accept paid orders, nearby riders receive time-limited offers, and customers track their delivery and ask about delays. PostgreSQL owns order state and rider capacity. Redis handles location search, dispatch jobs and live updates.
 
-[Frontend repository](https://github.com/MayankKandpal03/tomato-frontend) · [Try a delivery](#interactive-delivery-demo) · [API contract](#api-contract) · [Grading setup](#grading-setup) · [Load test results](#local-results)
+[Frontend repository](https://github.com/MayankKandpal03/tomato-frontend) · [Try a delivery](#interactive-delivery-demo) · [Reading guide](#reading-guide) · [API contract](#api-contract) · [Grading setup](#grading-setup) · [Load test results](#local-results)
 
 The API, worker and browser client have been tested together locally. Public hosting and live AI provider access remain unverified.
 
@@ -43,6 +43,43 @@ npm run dev
 4. Pick up the order, check the **Customer** map and ETA, then finish as **Rider**. The customer can now review both parties.
 
 Reloading clears the session. To leave demo mode, run `EVAL_ENABLED=false DEMO_ENABLED=false docker compose up -d --wait` from the backend directory. This hides the test routes and retains the data.
+
+## Reading guide
+
+Start with the [browser walkthrough](https://github.com/MayankKandpal03/tomato-frontend#try-an-order). Follow one order ID through [the browser test](https://github.com/MayankKandpal03/tomato-frontend/blob/main/tests/checkout.spec.ts) and `check_delivery` in [the API simulator](scripts/simulate.py). Both tell the same story from different callers.
+
+```mermaid
+flowchart LR
+    UI[React client] -->|HTTP requests| API[FastAPI]
+    API -->|Orders and payments| PG[(PostgreSQL)]
+    API -->|READY after commit| Q[Redis Stream]
+    Q --> W[Dispatch worker]
+    UI -->|Rider pings| API
+    API -->|Positions| GEO[Redis GEO]
+    W -->|Nearby riders| GEO
+    W -->|Offers and capacity| PG
+    W -->|Committed changes| BUS[Redis Pub/Sub]
+    GEO -->|Position updates| BUS
+    BUS -->|Wake viewers| API
+    API -->|SSE with status and ETA| UI
+```
+
+In each backend module, start with the router to find the handler. Read the schema for the request shape, the service for decisions, and the repository and models for the database rules. Open the matching test when a rule is unclear.
+
+| Step | Read in order | Question to answer |
+|---|---|---|
+| 1. Startup | [Compose](docker-compose.yml) → [API factory](app/main.py) → [worker](app/worker.py) → [browser entry](https://github.com/MayankKandpal03/tomato-frontend/blob/main/src/main.tsx) | What starts, and why can health pass while readiness fails? |
+| 2. Identity | [Sign in](https://github.com/MayankKandpal03/tomato-frontend/blob/main/src/Auth.tsx) → [HTTP client](https://github.com/MayankKandpal03/tomato-frontend/blob/main/src/api.ts) → [auth](app/modules/auth) → [evaluation](app/modules/eval) | How does the server identify a customer, kitchen, rider or admin? |
+| 3. Checkout | [Checkout](https://github.com/MayankKandpal03/tomato-frontend/blob/main/src/Checkout.tsx) → [restaurants](app/modules/restaurants) → [memberships](app/modules/memberships) → [pricing](app/modules/orders/pricing.py) → [order service](app/modules/orders/service.py) → [key claim](app/modules/orders/repository.py) | Why does a retry return the original total and status? |
+| 4. Payment and stages | [Signature](app/modules/payments/signature.py) → [payment service](app/modules/payments/service.py) → [transition rules](app/modules/orders/state_machine.py) → [cancellation](app/modules/orders/cancellation.py) | Why can a paid order still be `PLACED`? |
+| 5. Availability | [Rider view](https://github.com/MayankKandpal03/tomato-frontend/blob/main/src/Rider.tsx) → [location store](app/modules/riders/location_store.py) → [offline jobs](app/modules/riders/jobs.py) | How do a stale fix, silent rider and explicit sign-off differ? |
+| 6. Dispatch | [Order router](app/modules/orders/router.py) → [queue](app/modules/dispatch/queue.py) → [matcher](app/modules/dispatch/matcher.py) → [routing](app/modules/dispatch/routing.py) | Which rider gets the offer, and what recovers a missed queue write? |
+| 7. Assignment | [Reservation SQL](app/modules/dispatch/repository.py) → [acceptance](app/modules/dispatch/service.py) → [offer indexes](app/modules/dispatch/models.py) → [race tests](tests/integration/test_dispatch_races.py) | What prevents two winners or excess rider load? |
+| 8. Tracking | [Relay](app/modules/tracking/hub.py) → [frames](app/modules/tracking/service.py) → [ETA](app/modules/orders/eta.py) → [SSE](app/modules/tracking/sse.py) → [browser stream](https://github.com/MayankKandpal03/tomato-frontend/blob/main/src/Tracking.tsx) | Which updates change the ETA, and when must the rider marker disappear? |
+| 9. Support | [Question handling](app/modules/support/service.py) → [order tools](app/modules/support/tools.py) → [delay reasons](app/modules/support/delay_classifier.py) → [provider](app/modules/support/llm_client.py) | How does the answer stay grounded if the provider is unavailable? |
+| 10. Completion and operations | [Order actions](https://github.com/MayankKandpal03/tomato-frontend/blob/main/src/OrderDetail.tsx) → [reviews](app/modules/reviews) → [admin audit](app/modules/admin/repository.py) → [release checks](scripts/check_release.sh) | When is capacity released, who can review, and how is correctness measured? |
+
+For a final check, explain what happens if a customer retries checkout, a provider repeats the payment and a rider goes offline before accepting. Compare your answers with the [order](tests/integration/test_orders.py), [payment](tests/integration/test_payments.py) and [dispatch](tests/integration/test_dispatch.py) tests.
 
 ## Configuration
 

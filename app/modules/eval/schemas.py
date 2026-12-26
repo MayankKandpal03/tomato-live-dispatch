@@ -2,7 +2,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.middleware import RequestBody
 from app.modules.auth.schemas import Capacity, Point
@@ -11,6 +11,20 @@ Count = Annotated[int, Field(ge=0, le=500, strict=True)]
 
 
 class ActorRequest(RequestBody):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "riders": 2,
+                    "restaurants": 1,
+                    "customers": 1,
+                    "near": {"lat": 28.61, "lng": 77.2},
+                    "rider_capacity": 2,
+                }
+            ]
+        }
+    )
+
     riders: Count
     restaurants: Count
     customers: Count
