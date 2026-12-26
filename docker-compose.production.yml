@@ -1,0 +1,51 @@
+# Standalone stack for a managed PostgreSQL database and a TLS Redis endpoint.
+name: tomato-production
+x-app: &app
+  image: ${COMPOSE_PROJECT_NAME}-api
+  pull_policy: never
+  env_file: .env.production
+  environment:
+    EVAL_ENABLED: "false"
+    DEMO_ENABLED: "false"
+    RUN_WORKER_IN_API: "false"
+
+services:
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    healthcheck:
+      disable: true
+  api:
+    <<: *app
+    build: .
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  worker:
+    <<: *app
+    command: ["python", "-m", "app.worker"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, redis, sys; sys.exit(not redis.Redis.from_url(os.environ['REDIS_URL']).exists('worker:dispatch'))"]
+      interval: 10s
+      timeout: 5s
+      retries: 4
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  web:
+    build: ${FRONTEND_PATH:-../Tomato Frontend}
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?Supply the public DNS name in .env.production}
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - certificates:/data
+    depends_on:
+      api:
+        condition: service_healthy
+volumes:
+  certificates:

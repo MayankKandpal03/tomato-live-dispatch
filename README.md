@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/MayankKandpal03/tomato-live-dispatch/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/MayankKandpal03/tomato-live-dispatch/actions/workflows/ci.yml)
 
-Tomato Live handles food delivery in one city. Restaurants accept paid orders, nearby riders receive time-limited offers, and customers track their delivery and ask about delays. PostgreSQL owns order state and rider capacity. Redis handles location search, dispatch jobs and live updates.
+Tomato Live takes a delivery from a restaurant menu to a customer’s doorstep. Customers find nearby kitchens, reserve portions, pay through a signed mock webhook and track the rider. A customer-only code confirms handoff. PostgreSQL owns order state and rider capacity. Redis handles location search, dispatch jobs and live updates.
 
-[Frontend repository](https://github.com/MayankKandpal03/tomato-frontend) · [Try a delivery](#interactive-delivery-demo) · [Reading guide](#reading-guide) · [API contract](#api-contract) · [Grading setup](#grading-setup) · [Load test results](#local-results)
+[Frontend repository](https://github.com/MayankKandpal03/tomato-frontend) · [Try a delivery](#interactive-delivery-demo) · [Reading guide](#reading-guide) · [API contract](#api-contract) · [Production with Neon](#production-with-neon) · [Grading setup](#grading-setup) · [Load test results](#local-results)
 
-The API, worker and browser client have been tested together locally. Public hosting and live AI provider access remain unverified.
+The API, worker and browser client have been tested together locally. Public hosting and live AI provider access remain unverified. Membership, payment and refunds simulate financial transactions.
 
 ## Quick start
 
@@ -30,19 +30,22 @@ Setup creates a private `.env` only if missing, starts the data services and mig
 After setup, use a disposable local database and Node 24. From the backend directory, start the demo API and the [React client](https://github.com/MayankKandpal03/tomato-frontend#try-an-order). Skip the clone if the sibling checkout already exists.
 
 ```bash
-EVAL_ENABLED=true DEMO_ENABLED=true docker compose up -d --build --wait
+DEMO_ENABLED=true docker compose up -d --build --wait
 git clone https://github.com/MayankKandpal03/tomato-frontend.git "../Tomato Frontend"
 cd "../Tomato Frontend"
 npm ci
 npm run dev
 ```
 
-1. Visit the [client](http://localhost:5173/) and choose **Try a demo delivery**. The client creates one customer, restaurant and rider. The rider uses simulated coordinates.
-2. As **Customer**, choose **New order**, review the quote, place the order and select **Pay in demo**. The mock provider signs a webhook. No money moves.
-3. As **Restaurant**, accept the order and mark it ready. Switch to **Rider** and accept the offer within 30 seconds.
-4. Pick up the order, check the **Customer** map and ETA, then finish as **Rider**. The customer can now review both parties.
+1. Visit the [client](http://localhost:5173/) and choose **Try a demo delivery**. The API creates a customer, a kitchen with five dishes and a rider. Each session has its own group. No shared password is needed.
+2. As **Customer**, choose **New order**, add a Paneer roll, review the quote and place the order. Choose **Pay in demo**. This sends a signed event through the payment webhook.
+3. Switch to **Restaurant**, accept the paid order and mark it ready. A worker starts looking for a rider as soon as payment succeeds. Switch to **Rider**, accept within 30 seconds and pick up once ready.
+4. Switch back to **Customer**. Check the map, remaining distance, ETA and support answers. When the simulated rider arrives, read the six-digit delivery OTP.
+5. As **Rider**, enter the code and select **Mark delivered**. The customer can now review the rider and kitchen.
 
-Reloading clears the session. To leave demo mode, run `EVAL_ENABLED=false DEMO_ENABLED=false docker compose up -d --wait` from the backend directory. This hides the test routes and retains the data.
+Reloading clears the session. To disable the local demo, run `DEMO_ENABLED=false docker compose up -d --wait`. The public site and grading configurations disable demo payments. Real GPS requires localhost or HTTPS.
+
+For backend development without the API container, keep only the data services running after setup. Run `uv run alembic upgrade head` against the intended application database, then `DEMO_ENABLED=true RUN_WORKER_IN_API=true uv run uvicorn app.main:app --reload`. Avoid starting a second worker in this mode. The module exports `app` for platform discovery and retains `asgi` for existing launch commands. A request-only host needs a separate long-running `uv run python -m app.worker` process and a streaming gateway.
 
 ## Reading guide
 
@@ -52,8 +55,10 @@ Start with the [browser walkthrough](https://github.com/MayankKandpal03/tomato-f
 flowchart LR
     UI[React client] -->|HTTP requests| API[FastAPI]
     API -->|Orders and payments| PG[(PostgreSQL)]
-    API -->|READY after commit| Q[Redis Stream]
-    Q --> W[Dispatch worker]
+    PG -->|Due paid orders| W[Dispatch worker]
+    W -->|Queue and retry| Q[Redis Stream]
+    API -->|READY after commit| Q
+    Q --> W
     UI -->|Rider pings| API
     API -->|Positions| GEO[Redis GEO]
     W -->|Nearby riders| GEO
@@ -93,9 +98,13 @@ Compose builds internal PostgreSQL 18 and Redis 7.4 URLs for the API, worker and
 | `DATABASE_URL`, `REDIS_URL` | Host connections to the `tomato` database and role, and Redis DB 0. Containers connect directly to `postgres` and `redis`. |
 | `TEST_DATABASE_URL`, `TEST_REDIS_URL` | Separate `tomato_test` database and role, and Redis DB 15 |
 | `JWT_SECRET`, `WEBHOOK_SECRET` | Independent random values. Generate fresh secrets per deployment. |
-| `EVAL_ENABLED`, `DEMO_ENABLED` | Both default to false. Evaluation exposes actor creation. Both flags together expose demo payment. |
+| `EVAL_ENABLED`, `DEMO_ENABLED` | The app defaults both to false. Local Compose enables the demo by default. Evaluation exposes synthetic actors independently. |
 | `CORS_ORIGINS` | Empty by default. Both Vite and the [site gateway](#combined-deployment) proxy API calls on the browser's origin. |
 | `RATE_LIMIT_ENABLED`, `SURGE_ENABLED`, `BATCHING_ENABLED` | Rate limiting on, surge and batching off |
+
+### Migration notes
+
+[Revision 0009](migrations/versions/0009_marketplace.py) adds menus, profiles, inventory, carrying weight and demo isolation. Back up persistent databases first. Finish or release any work above two slots per rider before migrating. Existing customers can save their address from **Edit address**. Existing kitchens need to add five distinct dishes to be discoverable. Pre-migration riders receive a 15 kg limit.
 
 ## Verification
 
@@ -134,6 +143,29 @@ bash scripts/check_release.sh "$PUBLIC_URL"
 
 The default check writes one synthetic delivery. Pass only the origin in `PUBLIC_URL`, without a path or query string. It verifies the four public pages, actor and offer fields, order replay, payment gating, signed payment, forgery and replay rejection, rider assignment, support facts, an SSE snapshot with ETA and final delivery. It needs no admin token. Use `--probes-only` for a read-only check of health, readiness, OpenAPI and Swagger. To test all three bonuses, export `BATCHING_ENABLED=true SURGE_ENABLED=true` before starting Compose and append `--check-bonuses` to the release check. CI exercises this path with a temporary key.
 
+## Production with Neon
+
+Use [the production template](.env.production.example) and [standalone Compose file](docker-compose.production.yml) on an always-on Docker host. Clone both repositories side by side, point your DNS name at that host and allow inbound TCP 80 and 443. The API, worker and migration use your managed services. Only Caddy publishes ports. No private credentials belong in the frontend.
+
+1. For a fresh checkout, run `(umask 077 && cp -n .env.production.example .env.production)`. Keep an existing private file. Fill in `SITE_ADDRESS` with the hostname and adjust `FRONTEND_PATH` if necessary.
+2. Copy the **direct** Neon connection details, with pooling switched off. Use `postgresql+asyncpg://ROLE:PASSWORD@HOST:5432/neondb?ssl=verify-full`. Replace the database name if needed. URL-encode credentials. This driver takes `ssl` as the connection keyword. Remove the console's `sslmode` and `channel_binding` query options. See [Neon connections](https://neon.com/docs/connect/connect-from-any-app) and [TLS verification](https://neon.com/docs/connect/connect-securely).
+3. Set `REDIS_URL` to the service’s TLS TCP endpoint, including its port and database 0. [Aiven for Valkey Free](https://aiven.io/docs/products/valkey/concepts/valkey-free-tier) is a Redis-compatible option with 1 GB RAM and a 50% memory limit. Keep [TLS](https://aiven.io/docs/products/valkey/howto/manage-ssl-connectivity) enabled and change its `valkeys://` scheme to `rediss://` for this client. Verify the provider with the release check on an isolated instance. Local tests use Redis 7.4.
+4. Supply separate private values for `JWT_SECRET` and `WEBHOOK_SECRET`. Run `openssl rand -hex 32` once for each missing key. Configure the same webhook secret on the mock provider. Leave `LLM_API_KEY` blank for local tools or configure [support](#support). Run `chmod 600 .env.production`.
+5. Validate and start from the backend repository. The first command validates the Compose configuration without printing secrets. The second applies migrations and starts the services. Replace the sample hostname for the final check.
+
+```bash
+docker compose --env-file .env.production -f docker-compose.production.yml config --quiet
+docker compose --env-file .env.production -f docker-compose.production.yml up -d --build --wait
+docker compose --env-file .env.production -f docker-compose.production.yml ps -a
+bash scripts/check_release.sh https://tomato.example.org --probes-only
+```
+
+**Free-tier limits matter for this worker.** [Neon Free](https://neon.com/docs/introduction/plans) lists 100 CU-hours per project per month. Frequent SQL scans can prevent scale-to-zero. At a sustained 0.25 CU, 30 days would use 180 CU-hours. For a free demo, run only during testing and monitor usage. [Upstash Free](https://upstash.com/pricing/redis) lists 500,000 commands monthly. Even one command per second would exceed that. The worker also needs GEO, consumer groups, blocking reads, Lua and Pub/Sub. For predictable local use, [the combined stack](#combined-deployment) runs Redis and PostgreSQL on the same host.
+
+For a private admin account, set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in the shell only for the seed step. From the same backend checkout run `docker compose --env-file .env.production -f docker-compose.production.yml run --rm --no-deps -e ADMIN_EMAIL -e ADMIN_PASSWORD api python -m scripts.seed_admin`. Clear those variables after use.
+
+The production stack pins both synthetic actor creation and mock payment buttons off. For a separate grading deployment with external stores, use its own checkout, domain, isolated database, Redis instance and private file. Export `EVAL_WEBHOOK_SECRET` from the brief, append `-f docker-compose.eval.yml` after the production file and run the [grading checks](#grading-setup).
+
 ## Combined deployment
 
 On an always-on Docker host, clone the [frontend](https://github.com/MayankKandpal03/tomato-frontend) beside this checkout as `Tomato Frontend` or set `FRONTEND_PATH` to its absolute path. Point a DNS name at the host, allow inbound TCP 80 and 443, and export `SITE_ADDRESS` as the DNS name without a protocol. Start with a private environment and fresh volumes. Set `POSTGRES_PASSWORD` to a random hex string and supply independent private `JWT_SECRET` and `WEBHOOK_SECRET` values. The site overlay removes host bindings for the API and data services. Caddy serves the built frontend, passes through the API, Swagger, streaming and probes, and persists certificates.
@@ -167,19 +199,29 @@ Use JSON and `Authorization: Bearer <access_token>` for signed-in requests. Repl
 | End a shift | `POST /api/riders/{id}/offline` | The rider releases pending offers and receives `{"online":false}`. |
 | List pending offers | `GET /api/riders/{id}/offers` | The rider receives `{"offers":[{"offer_id":"<uuid>","order_id":"<uuid>"}]}`. |
 | Accept an offer | `POST /api/riders/{id}/offers/{offerId}/accept` | The offered rider receives `{"order_id":"<uuid>"}`. No body required. |
+| Inspect an offer | `GET /api/riders/{id}/offers/details` | Rider sees pickup, drop, distance, weight and offer expiry. The grader list keeps exactly two fields. |
+| Get the handoff code | `GET /api/orders/{order_id}/otp` | Owning customer only. Returns `otp` and `expires_in` with private, non-cacheable response headers. |
 | Read an order | `GET /api/orders/{order_id}` | Customer, restaurant, assigned rider or admin. Returns the current order and ETA. |
 | Follow delivery | `GET /api/orders/{id}/track` | Owning customer or admin. Streams [server-sent events](#server-sent-events). |
 | Ask about an order | `POST /api/support/ask` | Owning customer or admin. Returns an answer and the tools used. |
 
-**Order stages** follow `PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED`. The restaurant performs the first two transitions after payment. Accepting a rider offer sets the assignment while the order stays `READY`. The assigned rider performs pickup and delivery. Admins can perform legal transitions under the same payment and assignment checks.
+**Order stages** follow `PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED`. The kitchen accepts a paid order and marks it ready. Assignment is independent of stage. The assigned rider must wait for `READY` to pick up and verify the customer's code to complete delivery. Admins cannot bypass OTP.
 
 ## Identity
 
-Register at `POST /api/auth/register` with `email`, `password` (8–256 characters), `name` and `role`. A `customer` can supply `home_lat` and `home_lng`, a `rider` can supply `capacity` (1–5), and a `restaurant` needs `lat` and `lng`. Log in at `POST /api/auth/login` with email and password. Send the returned `access_token` as a bearer token to `GET /api/auth/me`.
+Use `POST /api/auth/register` with `email`, an 8–256 character `password`, `name`, `phone` (7–15 digits with an optional leading +) and `role`. Log in at `POST /api/auth/login` and send the returned bearer token to `GET /api/auth/me`.
+
+| Role | Additional registration fields |
+|---|---|
+| `customer` | `age`, full `address`, `home_lat`, `home_lng` |
+| `restaurant` | Use the kitchen name as `name`. Supply `owner_name`, `address`, `lat`, `lng`, `description`, `cuisine`, `opens_at` and `closes_at` in HH:MM. Preparation defaults to 15 minutes. |
+| `rider` | `age`, `vehicle`, `max_load_g` and optional `capacity` of 1 or 2 orders, default 2 |
+
+The client offers an explicit address search using Photon, device GPS or a manual pin. Confirm the destination before submitting. A customer can change it with `POST /api/auth/address` and `{"address":"14 Market Road, New Delhi","lat":28.61,"lng":77.2}`. Existing orders retain their destination.
 
 Admins cannot register through the public API. After migrations, set `ADMIN_EMAIL` and `ADMIN_PASSWORD` privately and run `uv run python -m scripts.seed_admin` from the backend checkout.
 
-On an isolated instance with `EVAL_ENABLED=true`, send the following to `POST /api/eval/actors`. Each count accepts 0–500. Rider capacity accepts 1–5.
+On an isolated instance with `EVAL_ENABLED=true`, send the following to `POST /api/eval/actors`. Each count accepts 0–500. Rider capacity accepts 1–2.
 
 ```json
 {"riders":1,"restaurants":1,"customers":1,"near":{"lat":28.61,"lng":77.2},"rider_capacity":2}
@@ -195,19 +237,35 @@ The response contains one array per role. Tokens last 24 hours. Riders start off
 }
 ```
 
-## Order checkout
+## Menus and inventory
 
-All money is integer paise. Browse `GET /api/restaurants` and send a customer token to `POST /api/orders/quote`, then `POST /api/orders` with the same JSON and an `Idempotency-Key` header.
+The restaurant adds a dish at `POST /api/restaurants/menu` and replaces it at `POST /api/restaurants/menu/{dish_id}`. Use integer paise for all money.
 
 ```json
-{"restaurant_id":"<uuid>","items":[{"name":"Roll","quantity":2,"price":18000}],"drop":{"lat":28.61,"lng":77.2}}
+{"name":"Paneer roll","description":"Paneer with mint chutney","daily_quantity":20,"portion_size":250,"unit":"g","price":18000,"available":true}
 ```
 
-Standard delivery costs ₹30 for the first 5 km. A 30-day Plus demo waives that amount. Each additional started kilometre costs ₹10. Use `POST /api/memberships/activate` with an idempotency key to activate Plus. Evaluation customers receive this term automatically.
+Five distinct names make the kitchen visible. Matching ignores case and extra spaces. Hours are recorded, and kitchens can currently accept orders around the clock. Customers call `GET /api/restaurants` for live kitchens within 18 km of their saved pin, nearest first. `GET /api/restaurants/{restaurant_id}/menu` shows each dish's `remaining` portions and `orderable` flag. The owner can view and edit a menu before launch.
+
+The kitchen sets a daily portion limit. The service subtracts confirmed sales and current holds. At midnight in India, yesterday's sales stop counting and existing holds stay reserved. Pausing a dish or reaching zero blocks new purchases. Editing the limit cannot undo confirmed portions or active holds. Units are `g`, `kg`, `ml`, `l` and `pieces`. Load estimates count 1 ml as 1 g and require `grams_per_piece` for pieces.
+
+## Order checkout
+
+Send a customer token to `POST /api/orders/quote`, then submit the same basket to `POST /api/orders` with an `Idempotency-Key` header. Copy the actual dish ID, name and unit price from the menu.
+
+```json
+{"restaurant_id":"<uuid>","items":[{"dish_id":"<uuid>","name":"Paneer roll","quantity":2,"price":18000}],"note":"Chutney on the side"}
+```
+
+The saved home determines delivery. Optional `drop` and `address` must match it. Both endpoints validate restaurant, distance, menu and quantity. Only creation locks dishes in ID order and reserves portions. Payment converts the hold to a sale. A signed `payment.failed`, unpaid cancellation or 15-minute expiry releases it. Paid cancellations trigger a full mock refund and keep the sale counted.
+
+**Current pricing defaults** use straight-line distance, rounded up to metres, for the 18 km cap and fees. Standard delivery is ₹30 through 5 km. Plus waives ₹30. Both plans charge ₹10 for each started kilometre above 5 km. A 5,001 m delivery costs ₹40 standard or ₹10 with Plus. `POST /api/memberships/activate` accepts an idempotency key for a ₹99 mock purchase valid for 30 days.
+
+**Evaluation compatibility.** Actors from `/api/eval/actors` have a separate catalog-free checkout. They can omit `dish_id`, provide their own `drop` and submit items with name, price and quantity. They start with Plus and dispatch begins at `READY`. The 18 km cap, signature, assignment, OTP and idempotency checks still apply. Normal accounts and demo sessions use menus and begin dispatch after payment.
 
 Use a new key per checkout, with 1–128 printable ASCII characters and no spaces. Pass the quoted `total` as optional `expected_total` to reject a changed price. If the connection drops, resend the same request and key. For 48 hours a matching replay returns the original 201 receipt with `Idempotent-Replayed: true`. Changing the payload under the same key returns `422 IDEMPOTENCY_KEY_REUSED`. Read the latest state with `GET /api/orders/{order_id}`.
 
-Check `GET /api/orders/{order_id}/cancellation-policy` before posting `{"status":"CANCELLED"}` to `/api/orders/{order_id}/status`. Customers can cancel while the order is `PLACED`. The owning restaurant or admin can cancel until pickup. A separate worker expires unpaid orders after 15 minutes outside evaluation.
+Check `GET /api/orders/{order_id}/cancellation-policy` before posting `{"status":"CANCELLED"}` to `/api/orders/{order_id}/status`. Customers can cancel while the order is `PLACED`. The owning restaurant or admin can cancel until pickup. A separate worker expires unpaid orders after 15 minutes.
 
 A foreign order read returns 404. A status change by a nonparticipant returns 403. Illegal transitions return 409. Invalid input returns 422. The HTTP error body includes a request ID that matches the `X-Request-ID` response header.
 
@@ -227,7 +285,7 @@ The mock provider sends this shape to `POST /api/payments/webhook`. Set `amount`
 2. Compute the hexadecimal HMAC-SHA256 of those bytes using the backend's `WEBHOOK_SECRET`. Send the original body and one `X-Signature: t=<unix seconds>,v1=<hex>` header. [The simulator](scripts/simulate.py) implements this in `paid_order`.
 3. Expect 200 with `{"received":true}`. An invalid signature or clock difference over 300 seconds returns 401. A repeated event returns `409 WEBHOOK_REPLAYED` by default. A mismatched amount returns 422.
 
-An unpaid acceptance returns `409 PAYMENT_REQUIRED`. The mock worker refunds late and additional charges. Keep the signing key on the server.
+Unpaid menu orders are hidden from the restaurant. Attempting to accept a visible unpaid order returns `409 PAYMENT_REQUIRED`. The mock worker refunds late and additional charges. Keep the signing key on the server.
 
 ## Rider presence
 
@@ -237,9 +295,9 @@ Send an authenticated `POST /api/riders/{id}/offline` with no body to end a shif
 
 ## Dispatch and race checks
 
-Run the API and worker together with Compose. On a single-process host, use `RUN_WORKER_IN_API=true docker compose up -d --build --wait api` with no separate worker running. Both modes dispatch from the queue outside HTTP requests. READY commits before enqueue. Redis GEO ranks riders within 5 km of pickup. The nearest eligible rider gets the offer. Equal distances favor lower load, then rider ID. An offer lasts 30 seconds. Expiry, decline or replacement releases the slot and starts a 60-second cooldown for that rider on this order. Lost messages are recovered from due READY orders. Each continuous rider shortage records one event and retries with capped backoff.
+Run the API and worker together with Compose. On a single-process host, use `RUN_WORKER_IN_API=true docker compose up -d --build --wait api` with no separate worker running. Both modes dispatch from the queue outside HTTP requests. Payment makes a menu order due in PostgreSQL. The worker publishes due jobs to a Redis Stream. The READY transition also sends a wake-up after commit. Matching and reservation run only in the consumer. Redis GEO ranks riders within 5 km of pickup. The nearest eligible rider gets the offer. Equal distances favor lower load, then rider ID. An offer lasts 30 seconds. Expiry, decline or replacement releases the slot and starts a 60-second cooldown for that rider on this order. The worker recovers missing messages from due orders, oldest due first. It pauses recovery at 50 unread entries to limit duplicate retries. Each continuous rider shortage records one event and retries with capped backoff.
 
-- Each pending offer reserves a slot. Under the order, offer and rider locks, acceptance rechecks presence and the deadline, then converts the reservation to an active delivery. PostgreSQL limits the sum of active and reserved slots to the rider's capacity.
+- Each pending offer reserves a slot and the complete food load in grams. The conditional update checks both the two-order ceiling and the rider’s remaining weight allowance. Under the order, offer and rider locks, acceptance rechecks presence and the deadline, then converts the reservation to an active delivery. PostgreSQL limits the sum of active and reserved slots to the rider's capacity.
 - A retry of a successful accept returns 200. Late or replaced offers return 409. To pass an offer to the next rider, send `POST /api/riders/{id}/offers/{offerId}/decline` with no body.
 - Admins can replace a pending offer at `POST /api/admin/orders/{id}/reassign` and audit counts at `GET /api/admin/invariants`.
 
@@ -252,6 +310,12 @@ Local `uv run pytest -q tests/integration/test_dispatch.py` exercised 40 dispatc
 Run `uv run pytest -q tests/integration/test_dispatch.py -k reoffer_before_timeout` to exercise sign-off, silence and a stale accept with two riders. The first rider loses the pending offer, the old accept returns 409 and the other rider receives the same order. The test checks the assignment audit.
 
 In one local check through the combined gateway, the second rider's offer appeared 171 ms after starting the sign-off request. The second rider could retry acceptance with the same result. Timing includes polling and depends on worker load.
+
+## Delivery verification
+
+After pickup, the worker checks every two seconds for a rider fix at most 30 seconds old within 1 km of the destination. A customer read also checks for arrival. Only the owning customer can read `GET /api/orders/{id}/otp`. A waiting response contains `{"otp":null,"expires_in":0}`. The six-digit code lasts ten minutes. After expiry, a fresh nearby position allows a replacement.
+
+At handoff, the assigned rider sends `{"status":"DELIVERED","otp":"123456"}` to the status endpoint with the customer's actual code, preserving leading zeroes. Five attempts are allowed per ten-minute attempt window. The order lock and terminal state prevent reuse. Delivery records `delivered_at`, releases grams and the active slot, ends tracking and opens reviews. OTPs stay out of order history, support answers and live streams.
 
 ## Customer tracking contract
 
@@ -283,7 +347,7 @@ Connect to `/socket.io` with the WebSocket transport and pass the bearer token v
 
 ### ETA and recovery
 
-The estimate combines remaining preparation, pickup and handover time with the remaining route. The default model multiplies straight-line distance by 1.3 and assumes 22 km/h. `eta_seconds` is the remaining duration. `eta_at` is UTC. Both become null at delivery or cancellation.
+The estimate combines remaining preparation, pickup and handover time with the remaining route. The default model multiplies straight-line distance by 1.3 and assumes 22 km/h. `remaining_m` reports remaining distance when a position is available. `eta_seconds` is the remaining duration. `eta_at` is UTC. Both become null at delivery or cancellation.
 
 The worker relays committed updates. Redis channels include the database number, so test pings and offers stay separate from application traffic. Viewers share batched assignment checks and refresh after a missed notification. Connected viewers receive missed status transitions in order. Recovered stages omit the old position and ETA. Location updates may be combined. Current estimates use the accepted pickup sequence and fresh position across order reads, support and tracking.
 
@@ -295,9 +359,15 @@ A position older than 30 seconds is `stale`. A rider silent for 60 seconds is `o
 
 The worker classifies delays more than five minutes after the promised time and retains earlier batch drops as evidence. Current kitchen, dispatch and transit evidence takes priority over historical payment latency. The service handles order questions in English, Hindi and Hinglish. Admins see counts and examples at `GET /api/admin/delays`.
 
-Without credentials the endpoint runs local order, ETA and delay tools and returns `fallback: true`. For optional [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/gpt-oss-20b/), set `LLM_PROVIDER=cloudflare`, `CLOUDFLARE_ACCOUNT_ID` and `LLM_API_KEY` privately. The adapter sends a generic intent and locale, validates tool calls and caches selections. Order data is always refreshed. A shared daily guard limits requests. Provider errors use the local path. Concurrent misses for the same intent and language share one selection per process. The local database allows 160 uncached reservations per UTC day. Provider capacity may be lower. A timeout, quota refusal or invalid response falls back to local tools.
+Support always reads authorized order data. A provider only selects tools from a fixed list using a generic intent and language. Raw questions, OTPs and order records stay local. Missing credentials, a timeout, rate limiting, invalid tool arguments or model prose trigger local tool selection with `fallback: true`. Cached selections still fetch fresh facts.
 
-To verify live inference, use an account with [Workers AI access](https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/). Set the three private variables above in the shell or ignored `.env`. Leave `LLM_MODEL` empty for the configured model. After local setup run `uv run pytest -q -m live tests/live/test_provider.py -rs`. It uses two synthetic order questions, checks validated provider calls and current facts, and may consume quota. Missing configuration skips the test. Treat only a pass as live evidence. Normal tests and simulation require no provider calls. Check `support_provider_choices_total`, `support_provider_seconds`, `support_provider_tokens_total` and `support_answers_total` on an enabled API. Token totals depend on usage reported by the provider.
+| Provider | Backend settings | Free-tier considerations |
+|---|---|---|
+| Local tools | Leave `LLM_API_KEY` empty | No external request. Good for local development and tests. |
+| [Groq](https://console.groq.com/docs/tool-use/overview) | `LLM_PROVIDER=groq`, `LLM_MODEL=openai/gpt-oss-20b` or `openai/gpt-oss-120b`, `LLM_API_KEY` | Start with 20B. Both have free-plan [request and token limits](https://console.groq.com/docs/rate-limits). |
+| [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/gpt-oss-20b/) | `LLM_PROVIDER=cloudflare`, `LLM_MODEL=@cf/openai/gpt-oss-20b`, `CLOUDFLARE_ACCOUNT_ID`, `LLM_API_KEY` | Check the account's [daily allocation](https://developers.cloudflare.com/workers-ai/platform/pricing/). |
+
+Tomato caps uncached provider attempts at 160 per UTC day. Provider limits may be lower. To verify an uncached call, configure provider values in your shell or ignored local `.env` after local setup and run `uv run pytest -q -m live tests/live/test_provider.py -rs`. This uses synthetic order questions and may consume provider quota. Only a pass verifies live inference. Monitor `support_provider_choices_total`, `support_provider_seconds`, `support_provider_tokens_total` and `support_answers_total`.
 
 ## Local simulator
 
@@ -326,15 +396,16 @@ Use `--fast` to accept promptly. Normal mode ignores about 10% of offers and att
 
 ### Local results
 
-Measured locally with 100 moving riders, separate Compose API and worker processes and capacity two. The bonus run went through the local frontend proxy. Counts use server timestamps from first creation through 120 seconds. All runs completed 20 tracking streams and reported zero invariant violations.
+Both local runs used 100 moving riders with capacity two, signed payments, OTP delivery, batching, surge and rate limiting. Counts in the first four numeric columns use the first 120 seconds. Both runs completed 20 tracking streams and reported **zero assignment violations**.
 
-| Profile | Created by 120 s | Offered | Assigned | Delivered | Final delivered | Last delivery | First offer p50 / p95 |
+| Run | Created | Offered | Assigned | Delivered | Final delivered | Last delivery | First offer p50 / p95 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Prompt acceptance, 85 s input | 300 | 300 | 300 | 300 | 300 | 92.112 s | 103 / 204 ms |
-| Standard, 120 s input | 300 | 294 | 250 | 224 | 300 | 194.357 s | 189 / 431 ms |
-| Bonus, 40 s input | 200 | 200 | 200 | 200 | 200 | 44.861 s | 248 / 407 ms |
+| 300 orders, prompt acceptance, separate worker | 300 | 300 | 300 | 300 | 300 | 90.393 s | 226 / 422 ms |
+| 200 orders, normal acceptance, embedded worker | 200 | 199 | 174 | 172 | 200 | 165.603 s | 727 / 2,585 ms |
 
-The standard run spanned 119.506 s between the first and last create. Riders ignored 38 offers and attempted 19 late accepts. All 57 offers expired and all late accepts were rejected. The run replayed 15 creates, rejected six forged payments and rejected 15 webhook replays. The final delivery count includes drain time. Public-host performance remains unverified.
+The clean 300-order run used `--duration 85 --fast --seed 7` with a dedicated worker. Arrivals spanned 84.947 seconds. It replayed 15 creates, rejected six forged payments and rejected 15 webhook replays. The 200-order run used 120 seconds of arrivals and exercised 34 expired offers. All 14 intentionally late accept attempts were rejected.
+
+These are local runs on different worker configurations. An earlier 300-order run on a reused stack timed out as recovery duplicated unread work. After adding queue backpressure, that backlog drained. A later HTTP polling connection failed while retesting on the reused stack. Use a fresh isolated stack for reproducible timings. Public-host performance remains unverified.
 
 ## Optional matching and reviews
 
@@ -343,7 +414,7 @@ The standard run spanned 119.506 s between the first and last create. Riders ign
 - `BATCHING_ENABLED=true` can pair a second order before pickup. Pickups must be within 300 m, drops within 1.5 km, projected detour at most six minutes and the proposed rider must be the closest eligible rider. Acceptance rechecks the current distance against the radius recorded when the offer was made. Collect both orders in pickup order before delivering the first drop. Early stops return `409 ROUTE_OUT_OF_ORDER`. The stream reports `batched` and `stops_before_you`.
 - After delivery the customer may `POST /api/orders/{id}/reviews` once per party with `{"kind":"rider","stars":5,"comment":"On time"}` or kind `restaurant`. GET the same path for permitted feedback. Aggregate scores are available at `/api/restaurants/{id}/rating` and `/api/riders/{id}/rating`.
 
-The 200-order run recorded 13 route changes. The controlled checks completed a shared two-order route, rejected the second pickup before the first and returned 429 on the eleventh support request. With two waiting pickups, the worker offered a job to a rider 6.117 km away. The rider accepted and delivered it. Run `uv run pytest -q tests/integration/test_bonuses.py` for the corresponding rule and queue checks.
+The controlled checks completed a shared two-order route, rejected the second pickup before the first and returned 429 on the eleventh support request. With two waiting pickups, the worker offered a job to a rider 6.117 km away. The rider accepted and delivered it. Run `uv run pytest -q tests/integration/test_bonuses.py` for the corresponding rule and queue checks.
 
 ## Troubleshooting
 
@@ -352,7 +423,7 @@ The 200-order run recorded 13 route changes. The controlled checks completed a s
 | `/health` works but `/ready` fails | Run `docker compose ps -a` and `docker compose logs --tail 80 migrate worker api`. Readiness checks the database migration revision, Redis and the dispatch heartbeat. It expires after 12 seconds without a successful poll. Idle polls with unacknowledged work cannot renew it. |
 | Missing evaluation or demo routes | Check the running API's `/openapi.json`. Recreate the API and worker with the intended flags. The evaluation overlay always disables demo payment. |
 | Payment returns 401 | Check the signing key, the server clock and the exact bytes sent. The evaluation overlay maps `EVAL_WEBHOOK_SECRET` to `WEBHOOK_SECRET` for the API and worker. The base stack uses `WEBHOOK_SECRET` directly. |
-| A ready order has no offers | Check `/ready`, recent GPS and heartbeats, free capacity, distance from pickup and cooldown. Inspect `GET /api/admin/invariants` with an admin token. |
+| A paid order has no offers | Check `/ready`, recent GPS and heartbeats, slot and weight limits, distance from pickup and cooldown. Evaluation orders must also be ready. Inspect `GET /api/admin/invariants` with an admin token. |
 | The map stops updating | Check that the stream starts with `snapshot`, the token is valid and the proxy flushes events. Reconnect for a current snapshot. |
 
 The API's [Prometheus endpoint](http://127.0.0.1:8000/metrics) includes offer outcomes, support selection, active streams, latency, queue depth and lag. Counters reflect events observed by each gateway. Use the admin audit for authoritative counts. The site gateway keeps metrics internal.
