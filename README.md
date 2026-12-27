@@ -4,7 +4,7 @@
 
 Tomato Live takes a delivery from a restaurant menu to a customer’s doorstep. Customers find nearby kitchens, reserve portions, pay through a signed mock webhook and track the rider. A customer-only code confirms handoff. PostgreSQL owns order state and rider capacity. Redis handles location search, dispatch jobs and live updates.
 
-[Frontend repository](https://github.com/MayankKandpal03/tomato-frontend) · [Try a delivery](#interactive-delivery-demo) · [Reading guide](#reading-guide) · [API contract](#api-contract) · [Production with Neon](#production-with-neon) · [Grading setup](#grading-setup) · [Load test results](#local-results)
+[Frontend repository](https://github.com/MayankKandpal03/tomato-frontend) · [Try a delivery](#interactive-delivery-demo) · [Five-hour interview plan](#five-hour-interview-plan) · [Reading guide](#reading-guide) · [API contract](#api-contract) · [Production with Neon](#production-with-neon) · [Grading setup](#grading-setup) · [Load test results](#local-results)
 
 The API, worker and browser client have been tested together locally. Public hosting and live AI provider access remain unverified. Membership, payment and refunds simulate financial transactions.
 
@@ -39,13 +39,41 @@ npm run dev
 
 1. Visit the [client](http://localhost:5173/) and choose **Try a demo delivery**. The API creates a customer, a kitchen with five dishes and a rider. Each session has its own group. No shared password is needed.
 2. As **Customer**, choose **New order**, add a Paneer roll, review the quote and place the order. Choose **Pay in demo**. This sends a signed event through the payment webhook.
-3. Switch to **Restaurant**, accept the paid order and mark it ready. A worker starts looking for a rider as soon as payment succeeds. Switch to **Rider**, accept within 30 seconds and pick up once ready.
+3. Switch to **Restaurant**, accept the paid order and mark it ready. This queues the rider search. Switch to **Rider**, accept within 30 seconds and pick up the food.
 4. Switch back to **Customer**. Check the map, remaining distance, ETA and support answers. When the simulated rider arrives, read the six-digit delivery OTP.
 5. As **Rider**, enter the code and select **Mark delivered**. The customer can now review the rider and kitchen.
 
 Reloading clears the session. To disable the local demo, run `DEMO_ENABLED=false docker compose up -d --wait`. The public site and grading configurations disable demo payments. Real GPS requires localhost or HTTPS.
 
 For backend development without the API container, keep only the data services running after setup. Run `uv run alembic upgrade head` against the intended application database, then `DEMO_ENABLED=true RUN_WORKER_IN_API=true uv run uvicorn app.main:app --reload`. Avoid starting a second worker in this mode. The module exports `app` for platform discovery and retains `asgi` for existing launch commands. A request-only host needs a separate long-running `uv run python -m app.worker` process and a streaming gateway.
+
+## Five-hour interview plan
+
+**Start with [check_delivery in the simulator](scripts/simulate.py).** Read the release scenario like a script. Draw five boxes for the client, API, PostgreSQL, Redis and worker. Write an order ID above the diagram. Follow that ID through one complete delivery before reading the individual modules.
+
+| Elapsed time | Read and practise | Finish when you can answer aloud |
+|---|---|---|
+| 0:00–0:20 | [Architecture diagram](#reading-guide), [startup](app/main.py), [worker](app/worker.py) | Which process accepts HTTP, who chooses a rider and what survives a restart? |
+| 0:20–0:55 | [Roles](app/modules/auth/deps.py), [errors](app/core/errors.py), [state machine](app/modules/orders/state_machine.py), [routes](app/modules/orders/router.py) | Who can move each stage? How do role checks differ from ownership checks? |
+| 0:55–1:40 | [Checkout](app/modules/orders/service.py), [stock](app/modules/restaurants/service.py), [order keys](app/modules/orders/repository.py), [webhooks](app/modules/payments/service.py) | What happens if checkout, payment and cancellation race for the last dish? |
+| 1:40–2:40 | [Queue](app/modules/dispatch/queue.py), [matcher](app/modules/dispatch/matcher.py), [SQL](app/modules/dispatch/repository.py), [acceptance](app/modules/dispatch/service.py) | Draw two workers competing for one order, then two orders competing for one free slot. Name the lock or constraint that decides each race. |
+| 2:40–3:10 | [GPS](app/modules/riders/location_store.py), [routing](app/modules/dispatch/routing.py), [stops](app/modules/orders/itinerary.py) | Why can a rider be online yet ineligible? What changes when two orders share a trip? |
+| 3:10–3:45 | [Tracking hub](app/modules/tracking/hub.py), [stream](app/modules/tracking/service.py), [ETA](app/modules/orders/eta.py), [handoff](app/modules/orders/otp.py) | How does a map recover from a missed update? What can each customer see? |
+| 3:45–4:15 | [Support](app/modules/support/service.py), [tools](app/modules/support/tools.py), [delay rules](app/modules/support/delay_classifier.py) | If the model is down or gives the wrong answer, where does the status come from? |
+| 4:15–4:35 | [Race tests](tests/integration/test_dispatch_races.py), [audit](app/modules/admin/repository.py), [CI](.github/workflows/ci.yml), [health](app/core/probes.py) | How would you prove no double assignment? What does a green readiness check establish? |
+| 4:35–5:00 | Close the code. Draw the system again, give the pitch below, then answer the three incidents. | Can you explain one trade-off and point to a test for each claim? |
+
+### A one-minute explanation
+
+> A customer sends an order with a retry key. PostgreSQL records the receipt and stock hold together. A signed payment confirms the sale. The restaurant accepts the order and marks it ready. The API commits that state and queues a job. A worker asks Redis for nearby riders, then reserves space in PostgreSQL before making a 30-second offer. Acceptance converts that reservation into an assignment. Rider pings update the customer's map and arrival estimate. Support reads the same order through authorized tools. Delivery releases the slot and closes the stream.
+
+### Rehearse three incidents
+
+1. **The API crashes just after READY commits.** The order still has a due time. The worker scans due rows and queues the missing attempt. If both messages arrive, the matcher checks the order, attempt and outstanding offer under lock. See [lost wake-up test](tests/integration/test_dispatch_races.py).
+2. **The rider taps accept at second 29 but waits two seconds for a lock.** The service checks the database clock after taking the locks. It expires the reservation and returns a conflict. A retry of an already accepted offer by its owner is safe. See [expiry during lock wait](tests/integration/test_dispatch_races.py).
+3. **All 100 riders have two offers each and 100 more orders arrive.** There are 200 slots. Reservations count immediately. Later orders wait until a slot is released. A fresh availability signal can shorten the wait. The database checks capacity again. See [the fleet race](tests/integration/test_dispatch_races.py) and [retry tests](tests/integration/test_dispatch.py).
+
+For the final discussion, separate two measurements. The 300-order race checks assignment safety at a fixed capacity. A two-minute simulation also measures how quickly the API, queue and riders make progress. Report how many orders arrived, were offered, were assigned and finished inside the window. List later completions separately.
 
 ## Reading guide
 
@@ -55,7 +83,7 @@ Start with the [browser walkthrough](https://github.com/MayankKandpal03/tomato-f
 flowchart LR
     UI[React client] -->|HTTP requests| API[FastAPI]
     API -->|Orders and payments| PG[(PostgreSQL)]
-    PG -->|Due paid orders| W[Dispatch worker]
+    PG -->|Due READY orders| W[Dispatch worker]
     W -->|Queue and retry| Q[Redis Stream]
     API -->|READY after commit| Q
     Q --> W
@@ -98,6 +126,7 @@ Compose builds internal PostgreSQL 18 and Redis 7.4 URLs for the API, worker and
 | `DATABASE_URL`, `REDIS_URL` | Host connections to the `tomato` database and role, and Redis DB 0. Containers connect directly to `postgres` and `redis`. |
 | `TEST_DATABASE_URL`, `TEST_REDIS_URL` | Separate `tomato_test` database and role, and Redis DB 15 |
 | `JWT_SECRET`, `WEBHOOK_SECRET` | Independent random values. Generate fresh secrets per deployment. |
+| `GEOCODER_URL`, `GEOCODER_COUNTRIES` | Optional Nominatim-compatible service, disabled by default. Country filter defaults to `in`. Leave the filter empty for all countries. |
 | `EVAL_ENABLED`, `DEMO_ENABLED` | The app defaults both to false. Local Compose enables the demo by default. Evaluation exposes synthetic actors independently. |
 | `CORS_ORIGINS` | Empty by default. Both Vite and the [site gateway](#combined-deployment) proxy API calls on the browser's origin. |
 | `RATE_LIMIT_ENABLED`, `SURGE_ENABLED`, `BATCHING_ENABLED` | Rate limiting on, surge and batching off |
@@ -105,6 +134,8 @@ Compose builds internal PostgreSQL 18 and Redis 7.4 URLs for the API, worker and
 ### Migration notes
 
 [Revision 0009](migrations/versions/0009_marketplace.py) adds menus, profiles, inventory, carrying weight and demo isolation. Back up persistent databases first. Finish or release any work above two slots per rider before migrating. Existing customers can save their address from **Edit address**. Existing kitchens need to add five distinct dishes to be discoverable. Pre-migration riders receive a 15 kg limit.
+
+This version needs no new migration. Use this repository's revision 0009. Another checkout with a different 0009 schema cannot share this database safely. Check for `orders.sandbox_id`, `riders.load_g`, `dishes.sold` and `dishes.held` before switching an existing database. A revision number alone cannot distinguish two different migrations.
 
 ## Verification
 
@@ -200,12 +231,13 @@ Use JSON and `Authorization: Bearer <access_token>` for signed-in requests. Repl
 | List pending offers | `GET /api/riders/{id}/offers` | The rider receives `{"offers":[{"offer_id":"<uuid>","order_id":"<uuid>"}]}`. |
 | Accept an offer | `POST /api/riders/{id}/offers/{offerId}/accept` | The offered rider receives `{"order_id":"<uuid>"}`. No body required. |
 | Inspect an offer | `GET /api/riders/{id}/offers/details` | Rider sees pickup, drop, distance, weight and offer expiry. The grader list keeps exactly two fields. |
+| Read assigned stops | `GET /api/riders/{id}/route` | Own rider token. Returns the next pickups and drops with cumulative distance and ETA. |
 | Get the handoff code | `GET /api/orders/{order_id}/otp` | Owning customer only. Returns `otp` and `expires_in` with private, non-cacheable response headers. |
 | Read an order | `GET /api/orders/{order_id}` | Customer, restaurant, assigned rider or admin. Returns the current order and ETA. |
 | Follow delivery | `GET /api/orders/{id}/track` | Owning customer or admin. Streams [server-sent events](#server-sent-events). |
 | Ask about an order | `POST /api/support/ask` | Owning customer or admin. Returns an answer and the tools used. |
 
-**Order stages** follow `PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED`. The kitchen accepts a paid order and marks it ready. Assignment is independent of stage. The assigned rider must wait for `READY` to pick up and verify the customer's code to complete delivery. Admins cannot bypass OTP.
+**Order stages** follow `PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED`. Payment allows the restaurant to accept. Marking food ready queues dispatch. Accepting an offer assigns the rider while the order stays `READY`. The assigned rider picks up and completes the handoff. Registered and demo orders require a customer code. See [evaluation delivery](#order-checkout) for the isolated test flow.
 
 ## Identity
 
@@ -218,6 +250,12 @@ Use `POST /api/auth/register` with `email`, an 8–256 character `password`, `na
 | `rider` | `age`, `vehicle`, `max_load_g` and optional `capacity` of 1 or 2 orders, default 2 |
 
 The client offers an explicit address search using Photon, device GPS or a manual pin. Confirm the destination before submitting. A customer can change it with `POST /api/auth/address` and `{"address":"14 Market Road, New Delhi","lat":28.61,"lng":77.2}`. Existing orders retain their destination.
+
+`GET /api/auth/me` returns your own profile. Use `PATCH /api/auth/me` with just the fields that changed. Customers can update their address and pin. Restaurants can update kitchen details and hours. Riders can change their vehicle, slot count and load limit. A reduction below current reservations plus active deliveries returns 409. Role, account identity and live counters cannot be edited. The API accepts formatted phone numbers, and riders may use `max_load_kg` in place of `max_load_g` and supply `vehicle_type` plus `vehicle_number` in place of `vehicle`.
+
+The backend also accepts an address object containing `line1`, `area`, optional `landmark`, `city`, `state` and a six-digit string `pincode`. It stores a printable address. A profile edit uses `lat` and `lng` for either address type.
+
+**Optional address lookup.** Configure a trusted `GEOCODER_URL` to enable `GET /api/auth/geocode?q=Janpath` or `GET /api/auth/geocode?lat=28.61&lng=77.2`. Results contain `label`, `lat` and `lng`. When both coordinates are omitted on registration or an address edit through PATCH, the configured provider receives the address and the first match supplies the pin. Explicit coordinates skip that lookup. With no provider, submit a confirmed pin. Search results are cached in Redis for 24 hours. Avoid logging query strings at the proxy.
 
 Admins cannot register through the public API. After migrations, set `ADMIN_EMAIL` and `ADMIN_PASSWORD` privately and run `uv run python -m scripts.seed_admin` from the backend checkout.
 
@@ -241,6 +279,8 @@ The response contains one array per role. Tokens last 24 hours. Riders start off
 
 The restaurant adds a dish at `POST /api/restaurants/menu` and replaces it at `POST /api/restaurants/menu/{dish_id}`. Use integer paise for all money.
 
+Use `PATCH /api/restaurants/menu/{dish_id}` to change just the price or pause a dish with `{"available":false}`. `DELETE` on the same URL removes a dish only when it has no holds or sales today. Removing the fifth dish hides the kitchen from new customers. The discovery list includes the customer's `delivery_fee` in paise.
+
 ```json
 {"name":"Paneer roll","description":"Paneer with mint chutney","daily_quantity":20,"portion_size":250,"unit":"g","price":18000,"available":true}
 ```
@@ -251,7 +291,7 @@ The kitchen sets a daily portion limit. The service subtracts confirmed sales an
 
 ## Order checkout
 
-Send a customer token to `POST /api/orders/quote`, then submit the same basket to `POST /api/orders` with an `Idempotency-Key` header. Copy the actual dish ID, name and unit price from the menu.
+Send a customer token to `POST /api/orders/quote`, then submit the same basket to `POST /api/orders` with an `Idempotency-Key` header. A menu item can be just `{"dish_id":"<uuid>","quantity":2}`. The server reads its name, price and weight. Sending the displayed name and price as well protects the customer against a stale menu.
 
 ```json
 {"restaurant_id":"<uuid>","items":[{"dish_id":"<uuid>","name":"Paneer roll","quantity":2,"price":18000}],"note":"Chutney on the side"}
@@ -261,7 +301,7 @@ The saved home determines delivery. Optional `drop` and `address` must match it.
 
 **Current pricing defaults** use straight-line distance, rounded up to metres, for the 18 km cap and fees. Standard delivery is ₹30 through 5 km. Plus waives ₹30. Both plans charge ₹10 for each started kilometre above 5 km. A 5,001 m delivery costs ₹40 standard or ₹10 with Plus. `POST /api/memberships/activate` accepts an idempotency key for a ₹99 mock purchase valid for 30 days.
 
-**Evaluation compatibility.** Actors from `/api/eval/actors` have a separate catalog-free checkout. They can omit `dish_id`, provide their own `drop` and submit items with name, price and quantity. They start with Plus and dispatch begins at `READY`. The 18 km cap, signature, assignment, OTP and idempotency checks still apply. Normal accounts and demo sessions use menus and begin dispatch after payment.
+**Evaluation compatibility.** Actors from `/api/eval/actors` start with Plus and can supply their own `drop` and catalog-free items with name, price and quantity. All orders require a valid signed payment before restaurant acceptance and become eligible for dispatch at `READY`. With evaluation enabled, only the assigned rider on an evaluation order can complete delivery with `{"status":"DELIVERED"}` alone. An explicitly supplied OTP is still checked. The tests exercise the same state, ownership, route, capacity and payment rules.
 
 Use a new key per checkout, with 1–128 printable ASCII characters and no spaces. Pass the quoted `total` as optional `expected_total` to reject a changed price. If the connection drops, resend the same request and key. For 48 hours a matching replay returns the original 201 receipt with `Idempotent-Replayed: true`. Changing the payload under the same key returns `422 IDEMPOTENCY_KEY_REUSED`. Read the latest state with `GET /api/orders/{order_id}`.
 
@@ -289,13 +329,17 @@ Unpaid menu orders are hidden from the restaurant. Attempting to accept a visibl
 
 ## Rider presence
 
-Send the rider bearer to `POST /api/riders/{id}/location` every five seconds with `{"lat":28.61,"lng":77.2}`. Optional `ts` is an integer Unix timestamp in seconds. Future timestamps are replaced by server receipt time. Older samples refresh presence without overwriting newer coordinates. Dispatch requires both a heartbeat and a usable GPS fix within 60 seconds. After acquiring the reservation locks, dispatch checks that the selected rider is still at the ranked location. If the rider moved, it rolls back and ranks again.
+Send the rider bearer to `POST /api/riders/{id}/location` every five seconds with `{"lat":28.61,"lng":77.2}`. Optional `ts` is a Unix timestamp in seconds, fractional seconds or milliseconds (for example, `Date.now()`). Future timestamps are replaced by server receipt time. Older samples refresh presence without overwriting newer coordinates. Dispatch requires both a heartbeat and a usable GPS fix within 60 seconds. After acquiring the reservation locks, dispatch checks that the selected rider is still at the ranked location. If the rider moved, it rolls back and ranks again.
 
 Send an authenticated `POST /api/riders/{id}/offline` with no body to end a shift. It removes the rider from search, releases pending reservations and wakes dispatch immediately. A worker also checks pending offers every second for silent riders and missed sign-offs. Accept checks freshness under lock, even before that worker runs. Existing assignments stay with the rider. Sign-off or 60 seconds of silence records a `RIDER_OFFLINE` event for active orders. A fresh ping restores availability.
 
 ## Dispatch and race checks
 
-Run the API and worker together with Compose. On a single-process host, use `RUN_WORKER_IN_API=true docker compose up -d --build --wait api` with no separate worker running. Both modes dispatch from the queue outside HTTP requests. Payment makes a menu order due in PostgreSQL. The worker publishes due jobs to a Redis Stream. The READY transition also sends a wake-up after commit. Matching and reservation run only in the consumer. Redis GEO ranks riders within 5 km of pickup. The nearest eligible rider gets the offer. Equal distances favor lower load, then rider ID. An offer lasts 30 seconds. Expiry, decline or replacement releases the slot and starts a 60-second cooldown for that rider on this order. The worker recovers missing messages from due orders, oldest due first. It pauses recovery at 50 unread entries to limit duplicate retries. Each continuous rider shortage records one event and retries with capped backoff.
+Run the API and worker together with Compose. On a single-process host, use `RUN_WORKER_IN_API=true docker compose up -d --build --wait api` with no separate worker running. Both modes dispatch from the queue outside HTTP requests. The READY transaction records a due time in PostgreSQL. After commit the API writes a message to a Redis Stream. The worker republishes due jobs if that message is lost. Matching and reservation run only in the consumer. Redis GEO ranks riders within 5 km of pickup. The nearest eligible rider gets the offer. Equal distances favor lower load, then rider ID. An offer lasts 30 seconds. Expiry, decline or replacement releases the slot and starts a 60-second cooldown for that rider on this order. The worker recovers missing messages from due orders, oldest due first. It pauses recovery at 50 unread entries to limit duplicate retries. Each continuous rider shortage records one event and retries with capped backoff.
+
+A first ping after going offline or a committed release of a slot adds the rider ID to `riders:freed`. Every half second the worker checks a batch of these hints and brings up to five nearby retries per free rider forward, oldest first. A missed hint leaves the normal retry timer intact. The worker still ranks the full set of nearby candidates before reserving.
+
+`GET /api/riders/{id}/route` returns an empty list without a fresh position or assigned work. Each stop has `order_id`, `kind`, `point`, `address`, `distance_m` and `eta_seconds`. For two independent deliveries the planner checks at most 24 sequences and excludes drops before their pickups. The shortest suggested path can change after a ping. An accepted batch keeps its promised sequence. Customer tracking shows only the customer's own stop and includes any earlier stop in the remaining distance and ETA.
 
 - Each pending offer reserves a slot and the complete food load in grams. The conditional update checks both the two-order ceiling and the rider’s remaining weight allowance. Under the order, offer and rider locks, acceptance rechecks presence and the deadline, then converts the reservation to an active delivery. PostgreSQL limits the sum of active and reserved slots to the rider's capacity.
 - A retry of a successful accept returns 200. Late or replaced offers return 409. To pass an offer to the next rider, send `POST /api/riders/{id}/offers/{offerId}/decline` with no body.
@@ -313,7 +357,7 @@ In one local check through the combined gateway, the second rider's offer appear
 
 ## Delivery verification
 
-After pickup, the worker checks every two seconds for a rider fix at most 30 seconds old within 1 km of the destination. A customer read also checks for arrival. Only the owning customer can read `GET /api/orders/{id}/otp`. A waiting response contains `{"otp":null,"expires_in":0}`. The six-digit code lasts ten minutes. After expiry, a fresh nearby position allows a replacement.
+After pickup, the worker checks every two seconds for a rider fix less than 30 seconds old within 1 km of the destination. A customer read also checks for arrival. Only the owning customer can read `GET /api/orders/{id}/otp`. A waiting response contains `{"otp":null,"expires_in":0}`. The six-digit code lasts ten minutes. After expiry, a fresh nearby position allows a replacement. Order reads and live frames include `otp_ready` when a recent fix allows code issuance. The code itself is private.
 
 At handoff, the assigned rider sends `{"status":"DELIVERED","otp":"123456"}` to the status endpoint with the customer's actual code, preserving leading zeroes. Five attempts are allowed per ten-minute attempt window. The order lock and terminal state prevent reuse. Delivery records `delivered_at`, releases grams and the active slot, ends tracking and opens reviews. OTPs stay out of order history, support answers and live streams.
 
@@ -355,7 +399,7 @@ A position older than 30 seconds is `stale`. A rider silent for 60 seconds is `o
 
 ## Support
 
-`POST /api/support/ask` takes `{"question":"Why is my order late?","order_id":"…"}`. Customers may omit the ID to select their latest active order. Admins must supply it. Try “Where is my order?” or “Why is it late?” Check `status`, `eta_seconds`, `delay_reason`, `grounded`, `tools_used` and `fallback` in the result. The [order tools](app/modules/support/tools.py) read the authorized order, timeline, rider ETA and delay evidence.
+`POST /api/support/ask` takes `{"question":"Why is my order late?","order_id":"…"}`. Customers may omit the ID to select their latest active order, or their most recent completed or cancelled order when none are active. “Why so late?” and “How long will it take?” use the same grounded lookups. Admins must supply it. Try “Where is my order?” or “Why is it late?” Check `status`, `eta_seconds`, `delay_reason`, `grounded`, `tools_used` and `fallback` in the result. The [order tools](app/modules/support/tools.py) read the authorized order, timeline, rider ETA and delay evidence.
 
 The worker classifies delays more than five minutes after the promised time and retains earlier batch drops as evidence. Current kitchen, dispatch and transit evidence takes priority over historical payment latency. The service handles order questions in English, Hindi and Hinglish. Admins see counts and examples at `GET /api/admin/delays`.
 
@@ -396,7 +440,7 @@ Use `--fast` to accept promptly. Normal mode ignores about 10% of offers and att
 
 ### Local results
 
-Both local runs used 100 moving riders with capacity two, signed payments, OTP delivery, batching, surge and rate limiting. Counts in the first four numeric columns use the first 120 seconds. Both runs completed 20 tracking streams and reported **zero assignment violations**.
+**Historical baseline.** These measurements predate the status-only evaluation path and faster retries. They describe earlier local runs. Both local runs used 100 moving riders with capacity two, signed payments, OTP delivery, batching, surge and rate limiting. Counts in the first four numeric columns use the first 120 seconds. Both runs completed 20 tracking streams and reported **zero assignment violations**.
 
 | Run | Created | Offered | Assigned | Delivered | Final delivered | Last delivery | First offer p50 / p95 |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -409,7 +453,7 @@ These are local runs on different worker configurations. An earlier 300-order ru
 
 ## Optional matching and reviews
 
-- `RATE_LIMIT_ENABLED=true` uses per-user Redis buckets and returns 429 with retry information. Payment callbacks are exempt.
+- `RATE_LIMIT_ENABLED=true` uses Redis buckets and returns 429 with retry information. Per minute the limits are 600 creates per customer, 120 location updates per rider, 10 support calls per user, 10 logins per IP and email, 60 registrations per IP and 30 address lookups per IP. Payment callbacks are exempt.
 - `SURGE_ENABLED=true` counts waiting pickups and free slots within the same geographic radius. At a ratio of 1.5 it widens the search to 8 km and groups up to `WORKER_CONCURRENCY` jobs for at most `SURGE_WINDOW_SECONDS` (default 1, maximum 2). Each match keeps its zone for that window. Older two-second waiting bands take priority. Matching shares capacity across zones and ranks pairs by distance, load and ID. View recent zones at `GET /api/admin/surge`. Prices and the acceptance deadline stay fixed.
 - `BATCHING_ENABLED=true` can pair a second order before pickup. Pickups must be within 300 m, drops within 1.5 km, projected detour at most six minutes and the proposed rider must be the closest eligible rider. Acceptance rechecks the current distance against the radius recorded when the offer was made. Collect both orders in pickup order before delivering the first drop. Early stops return `409 ROUTE_OUT_OF_ORDER`. The stream reports `batched` and `stops_before_you`.
 - After delivery the customer may `POST /api/orders/{id}/reviews` once per party with `{"kind":"rider","stars":5,"comment":"On time"}` or kind `restaurant`. GET the same path for permitted feedback. Aggregate scores are available at `/api/restaurants/{id}/rating` and `/api/riders/{id}/rating`.

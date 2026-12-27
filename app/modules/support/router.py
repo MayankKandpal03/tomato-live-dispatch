@@ -13,7 +13,8 @@ router = APIRouter(tags=["Support"])
 async def ask(request: Request, actor: CurrentUser, data: Question) -> Answer:
     """
     Customers can ask “Where is my order?” or “Why is it late?” without an ID to select their
-    latest active order. Admins must provide `order_id`. `tools_used` lists the order lookups.
+    latest active order, or their most recent order if none are active.
+    Admins must provide `order_id`. `tools_used` lists the order lookups.
     `fallback` indicates local tool selection.
     """
     await limit(request, "support", actor.id)

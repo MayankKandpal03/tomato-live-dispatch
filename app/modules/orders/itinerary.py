@@ -28,6 +28,7 @@ def itinerary(
 ) -> list[Stop]:
     if not orders:
         return []
+    orders = sorted(orders, key=lambda o: o.id)
     pending = [o for o in orders if o.status != Status.PICKED_UP]
     pending.sort(key=lambda o: o.id != first_pickup)
     pickups = [

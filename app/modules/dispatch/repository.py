@@ -162,15 +162,20 @@ async def wake(db: AsyncSession, now: datetime, points: dict[UUID, Point], radiu
         .limit(300)
         .with_for_update(skip_locked=True)
     )
+    # One free rider must not cause the whole queue to retry at once.
+    budget = dict.fromkeys(points, 5)
     for order in waiting:
         pickup = Point(lat=order.pickup_lat, lng=order.pickup_lng)
-        if any(
-            rider.sandbox_id == order.sandbox_id
-            and rider.load_g + order.load_g <= rider.max_load_g
-            and distance_m(points[rider.id], pickup) <= radius
-            for rider in riders
-        ):
-            order.next_dispatch_at = now
+        for rider in riders:
+            if (
+                budget[rider.id]
+                and rider.sandbox_id == order.sandbox_id
+                and rider.load_g + order.load_g <= rider.max_load_g
+                and distance_m(points[rider.id], pickup) <= radius
+            ):
+                order.next_dispatch_at = now
+                budget[rider.id] -= 1
+                break
 
 
 async def eligible(

@@ -277,3 +277,20 @@ async def test_free_rider_ends_backoff(
         assert (await client.post(url, headers=bearer(rider))).status_code == 200
     await settle()
     assert await due(waiting)
+
+
+async def test_one_rider_wakes_only_five_waiting_orders(
+    client, cohort, ping, ready_order, state, clock
+):
+    from app.modules.orders.repository import by_ids
+
+    point = {"lat": -61.45, "lng": 80}
+    seed = {"riders": 1, "restaurants": 1, "customers": 1, "near": point, "rider_capacity": 2}
+    cohort.update((await client.post("/api/eval/actors", json=seed)).json())
+    ids = [UUID((await ready_order())["id"]) for _ in range(6)]
+    for uid in ids:
+        await dispatch(state.db, state.redis, clock, state.settings, uid, 0)
+    await ping(cohort["riders"][0], **point)
+    await queue.wake(state.db, state.redis, clock, state.settings)
+    orders = await state.db.transaction(lambda s: by_ids(s, ids))
+    assert sum(order.next_dispatch_at <= clock.now() for order in orders.values()) == 5

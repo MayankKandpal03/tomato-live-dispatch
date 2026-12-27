@@ -255,6 +255,10 @@ async def test_unpaired_rider_route_is_private(client, cohort, ping, ready_order
     assert [s["kind"] for s in stops] == ["pickup", "pickup", "drop", "drop"]
     assert [s["order_id"] for s in stops[2:]] == [near["id"], far["id"]]
     assert stops[-1]["distance_m"] > stops[-2]["distance_m"]
+    view = await client.get("/api/orders/" + far["id"], headers=bearer(cohort["customers"][0]))
+    assert view.json()["eta_seconds"] == stops[-1]["eta_seconds"]
+    assert view.json()["stops_before_you"] == 1 and not view.json()["batched"]
+    assert near["id"] not in view.text
     await client.post(f"/api/riders/{rider['id']}/offline", headers=bearer(rider))
     assert (await client.get(path, headers=bearer(rider))).json() == []
 

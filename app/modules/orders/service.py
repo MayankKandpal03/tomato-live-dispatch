@@ -130,10 +130,11 @@ def view(
             )
         )
         point = sample.point if sample and not result.stale else None
-        if partner and result.batched:
+        if partner and (result.batched or point):
             # FIXED: Show only this customer's stop, including distance via earlier stops.
             stops = itinerary([order, partner], point, first_pickup, settings)
             own = next(s for s in stops if s.order_id == order.id and s.kind == "drop")
+            result.stops_before_you = sum(s.kind == "drop" for s in stops[: stops.index(own)])
             result.eta_seconds = own.eta_seconds
             result.remaining_m = own.distance_m if point else None
         else:
@@ -171,10 +172,25 @@ async def live_orders(state: State, rows: list[Order]) -> list[LiveOrder]:
 
     partners = {o.id: o.batched_with for o in rows if o.id in active and o.batched_with}
     known = {o.id: o for o in rows}
+    # Independent assignments can share a rider too. Read all such trips in one query.
+    independent = {uid for key, uid in active.items() if key not in partners}
+    if independent and samples:
+        trips = await state.db.transaction(lambda s: repository.active_for(s, list(independent)))
+        by_rider: dict[UUID, list[UUID]] = {}
+        for trip in trips:
+            if trip.rider_id and not trip.batched_with:
+                by_rider.setdefault(trip.rider_id, []).append(trip.id)
+                known.setdefault(trip.id, trip)
+        for ids in by_rider.values():
+            if len(ids) == 2:
+                a, b = ids
+                partners[a], partners[b] = b, a
     missing = list(set(partners.values()) - known.keys())
     if missing:
         known.update(await state.db.transaction(lambda s: repository.by_ids(s, missing)))
-    paired = [o.id for o in rows if o.id in partners and o.status != Status.PICKED_UP]
+    paired = [
+        o.id for o in rows if o.batched_with and o.id in active and o.status != Status.PICKED_UP
+    ]
     first: dict[UUID, UUID] = {}
     if paired:
         first = await state.db.transaction(lambda s: repository.first_pickups(s, paired))
@@ -204,7 +220,7 @@ async def rider_route(state: State, uid: UUID) -> list[Stop]:
         rows = await repository.active_for(session, [uid])
         paired = [o.id for o in rows if o.batched_with]
         first = await repository.first_pickups(session, paired) if paired else {}
-        return sorted(rows, key=lambda o: o.id), next(iter(first.values()), None)
+        return rows, next(iter(first.values()), None)
 
     point = await fresh_point(state.redis, uid, state.clock, state.settings.rider_offline_seconds)
     if point is None:
