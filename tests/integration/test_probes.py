@@ -95,6 +95,22 @@ async def test_revision_gate(api: AsyncClient, behind_head: Schema, app) -> None
     assert (await api.get("/ready")).status_code == 200
 
 
+async def test_wrong_marketplace_schema(api: AsyncClient, behind_head: Schema, app) -> None:
+    # The fixture owns a temporary schema. Simulate an incompatible revision with the same ID.
+    await behind_head.upgrade()
+    await app.state.redis.set("worker:dispatch", "ok", ex=30)
+    assert (await api.get("/ready")).status_code == 200
+    async with behind_head.engine.begin() as connection:
+        await connection.execute(text("ALTER TABLE users RENAME COLUMN vehicle TO legacy_vehicle"))
+    assert (await api.get("/ready")).status_code == 503
+    response = await api.post(
+        "/api/auth/login", json={"email": "test@example.com", "password": "x"}
+    )
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+    assert "vehicle" not in response.text
+
+
 @pytest.mark.parametrize("outage", ["postgres", "redis"])
 async def test_unavailable(api: AsyncClient, app: FastAPI, outage: str) -> None:
     if outage == "postgres":

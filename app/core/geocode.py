@@ -81,12 +81,16 @@ async def reverse(state: State, lat: float, lng: float) -> list[Place]:
     return await ask(state.redis, state.settings, "/reverse", params)
 
 
-async def locate(state: State, address: str) -> Place:
+async def locate(state: State, address: str, *, home: bool = False) -> Place:
     if not state.settings.geocoder_url:
-        raise AppError("VALIDATION_ERROR", 422, "Supply a confirmed map pin")
+        fields = ["home_lat", "home_lng"] if home else ["lat", "lng"]
+        raise AppError("VALIDATION_ERROR", 422, "Supply a confirmed map pin", {"fields": fields})
     places = await search(state, address)
     if not places:
         raise AppError(
-            "ADDRESS_NOT_FOUND", 422, "This address was not found. Place the pin on the map"
+            "ADDRESS_NOT_FOUND",
+            422,
+            "This address was not found. Place the pin on the map",
+            {"fields": ["address"]},
         )
     return places[0]

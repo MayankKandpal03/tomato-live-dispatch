@@ -10,10 +10,13 @@ from pydantic import (
     ConfigDict,
     EmailStr,
     Field,
+    ModelWrapValidatorHandler,
     StringConstraints,
+    ValidationError,
     field_validator,
     model_validator,
 )
+from pydantic_core import PydanticCustomError
 
 from app.core.middleware import RequestBody, StoredText
 from app.modules.auth.models import Role
@@ -76,6 +79,36 @@ class Login(RequestBody):
         return value.lower()
 
 
+# These messages are safe to show without copying submitted values or third-party errors.
+REGISTRATION_HINTS = {
+    "name": "Enter a name between 1 and 120 characters.",
+    "role": "Choose customer, restaurant or rider.",
+    "email": "Enter a valid email address, for example name@example.com.",
+    "password": "Use a password of 8 to 256 characters with at least one non-space character.",
+    "phone": "Enter a phone number with 7 to 15 digits and an optional leading +.",
+    "age": "Enter your age as a whole number between 1 and 120.",
+    "address": "Enter a complete address of 6 to 500 characters.",
+    "vehicle": "Enter a vehicle or both its type and registration number.",
+    "home_lat": "Confirm your delivery location using the map, GPS or valid coordinates.",
+    "home_lng": "Confirm your delivery location using the map, GPS or valid coordinates.",
+    "lat": "Confirm the restaurant location using the map, GPS or valid coordinates.",
+    "lng": "Confirm the restaurant location using the map, GPS or valid coordinates.",
+    "opens_at": "Enter the opening time in HH:MM format.",
+    "closes_at": "Enter the closing time in HH:MM format.",
+    "avg_prep_minutes": "Enter a positive whole number of minutes for preparation.",
+    "capacity": "Choose one or two orders per trip.",
+    "max_load_g": "Enter a carrying limit between 1 and 1,000,000 grams.",
+}
+
+
+def profile_error(fields: list[str], message: str | None = None) -> PydanticCustomError:
+    fields = list(dict.fromkeys(fields))
+    hints = [REGISTRATION_HINTS.get(key, f"Check the {key.replace('_', ' ')}.") for key in fields]
+    return PydanticCustomError(
+        "profile_fields", message or " ".join(dict.fromkeys(hints)), {"fields": fields}
+    )
+
+
 class ProfileFields(RequestBody):
     age: int | None = Field(None, ge=1, le=120, strict=True)
     address: Address | None = None
@@ -110,7 +143,7 @@ class ProfileFields(RequestBody):
         if "max_load_kg" in values:
             kg = values.pop("max_load_kg")
             if "max_load_g" in values or type(kg) not in (int, float) or not 0 < kg <= 1000:
-                raise ValueError("Use one valid weight limit")
+                raise profile_error(["max_load_kg"], "Use one weight limit in grams or kilograms.")
             values["max_load_g"] = round(kg * 1000)
         if "vehicle_type" in values or "vehicle_number" in values:
             kind = values.pop("vehicle_type", None)
@@ -118,7 +151,9 @@ class ProfileFields(RequestBody):
             if "vehicle" in values or not all(
                 isinstance(v, str) and v.strip() for v in (kind, number)
             ):
-                raise ValueError("Supply a vehicle or its type and number")
+                raise profile_error(
+                    ["vehicle_type", "vehicle_number"], REGISTRATION_HINTS["vehicle"]
+                )
             values["vehicle"] = f"{kind} {number}"
         return values
 
@@ -167,10 +202,26 @@ class Register(ProfileFields, Login):
     avg_prep_minutes: int = Field(default=15, gt=0, le=2**31 - 1, strict=True)
     capacity: Capacity = 2
 
-    @model_validator(mode="after")
-    def check_profile(self) -> Self:
+    @model_validator(mode="wrap")
+    @classmethod
+    def check_profile(cls, data: object, handler: ModelWrapValidatorHandler[Self]) -> Self:
+        try:
+            profile = handler(data)
+        except ValidationError as exc:
+            invalid = [
+                str(e["loc"][0])
+                for e in exc.errors(include_input=False, include_context=False)
+                if e["loc"] and e["loc"][0] in cls.model_fields
+            ]
+            if not invalid:
+                raise
+            raise profile_error(invalid) from None
+        profile.check_role_fields()
+        return profile
+
+    def check_role_fields(self) -> None:
         if not self.password.strip():
-            raise ValueError("A password is required")
+            raise profile_error(["password"])
         fields = {
             Role.RESTAURANT: {
                 "lat",
@@ -185,14 +236,6 @@ class Register(ProfileFields, Login):
             Role.CUSTOMER: {"home_lat", "home_lng"},
             Role.RIDER: {"capacity", "max_load_g", "vehicle"},
         }
-        if self.role != Role.RIDER and not self.address:
-            raise ValueError("Supply a complete address")
-        if self.role != Role.RESTAURANT and not self.age:
-            raise ValueError("Supply your age")
-        if (self.role == Role.RIDER and self.address) or (
-            self.role == Role.RESTAURANT and self.age
-        ):
-            raise ValueError("Unexpected fields for this role")
         required = fields[self.role].copy()
         if self.role != Role.RIDER and not self.model_fields_set & {
             "lat",
@@ -201,11 +244,21 @@ class Register(ProfileFields, Login):
             "home_lng",
         }:
             required -= {"lat", "lng", "home_lat", "home_lng"}
-        if any(getattr(self, key) is None for key in required):
-            raise ValueError("Complete your profile and confirm the location if required")
-        if any(self.model_fields_set & keys for role, keys in fields.items() if role != self.role):
-            raise ValueError("Unexpected fields for this role")
-        return self
+        if self.role != Role.RIDER:
+            required.add("address")
+        if self.role != Role.RESTAURANT:
+            required.add("age")
+        missing = sorted(key for key in required if getattr(self, key) is None)
+        if missing:
+            raise profile_error(missing)
+        unexpected = self.model_fields_set & (set.union(*fields.values()) - fields[self.role])
+        if self.role == Role.RIDER and self.address:
+            unexpected.add("address")
+        if self.role == Role.RESTAURANT and self.age:
+            unexpected.add("age")
+        if unexpected:
+            names = sorted(unexpected)
+            raise profile_error(names, "Remove fields for other roles (" + ", ".join(names) + ").")
 
 
 class Registered(BaseModel):

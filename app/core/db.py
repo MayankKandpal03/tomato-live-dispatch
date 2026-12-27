@@ -12,6 +12,7 @@ from sqlalchemy.orm import DeclarativeBase
 
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.core.logging import logger
 
 
 class Base(DeclarativeBase):
@@ -44,7 +45,15 @@ class Database:
             heads = await connection.run_sync(
                 lambda conn: MigrationContext.configure(conn).get_current_heads()
             )
-            return heads == (head,)
+            if heads != (head,):
+                return False
+            # Two marketplace schemas used revision 0009. Resolve columns without reading rows.
+            await connection.exec_driver_sql(
+                "SELECT users.phone, users.vehicle, users.sandbox_id, riders.load_g, "
+                "orders.sandbox_id, dishes.sold, dishes.held "
+                "FROM users, riders, orders, dishes LIMIT 0"
+            )
+            return True
 
     async def transaction[T](self, work: Callable[[AsyncSession], Awaitable[T]]) -> T:
         """Publish after commit. Dispatch may make one bounded read to recheck presence."""
@@ -54,6 +63,12 @@ class Database:
                     return await work(session)
             except DBAPIError as exc:
                 state = getattr(exc.orig, "sqlstate", None)
+                if state in {"42703", "42P01"}:
+                    # Never log SQL or parameters. Registration can include private profile data.
+                    logger.error("database_schema_error", sqlstate=state, action="Check migrations")
+                    raise AppError(
+                        "SERVICE_UNAVAILABLE", 503, "Database schema unavailable. Check migrations."
+                    ) from None
                 if state == "23514":
                     raise AppError("CAPACITY_EXCEEDED", 409, "Capacity exceeded") from exc
                 if state == "23505":

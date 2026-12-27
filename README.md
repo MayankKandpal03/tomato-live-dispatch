@@ -4,7 +4,7 @@
 
 Tomato Live takes a delivery from a restaurant menu to a customer’s doorstep. Customers find nearby kitchens, reserve portions, pay through a signed mock webhook and track the rider. A customer-only code confirms handoff. PostgreSQL owns order state and rider capacity. Redis handles location search, dispatch jobs and live updates.
 
-[Frontend repository](https://github.com/MayankKandpal03/tomato-frontend) · [Try a delivery](#interactive-delivery-demo) · [Five-hour interview plan](#five-hour-interview-plan) · [Reading guide](#reading-guide) · [API contract](#api-contract) · [Production with Neon](#production-with-neon) · [Grading setup](#grading-setup) · [Load test results](#local-results)
+[Frontend repository](https://github.com/MayankKandpal03/tomato-frontend) · [Try a delivery](#interactive-delivery-demo) · [Five-hour interview plan](#five-hour-interview-plan) · [Reading guide](#reading-guide) · [API contract](#api-contract) · [Deploy for grading](#deploy-for-grading) · [Production with Neon](#production-with-neon) · [Grading setup](#grading-setup) · [Load test results](#local-results)
 
 The API, worker and browser client have been tested together locally. Public hosting and live AI provider access remain unverified. Membership, payment and refunds simulate financial transactions.
 
@@ -137,6 +137,8 @@ Compose builds internal PostgreSQL 18 and Redis 7.4 URLs for the API, worker and
 
 This version needs no new migration. Use this repository's revision 0009. Another checkout with a different 0009 schema cannot share this database safely. Check for `orders.sandbox_id`, `riders.load_g`, `dishes.sold` and `dishes.held` before switching an existing database. A revision number alone cannot distinguish two different migrations.
 
+The readiness probe checks the migration head and resolves profile, stock and dispatch columns without fetching customer rows. If `/ready` or signup returns 503 after a database switch, inspect the migration job and verify the database target. For a behind database from this repository, run its migration job before restarting API and worker. If the database already says 0009 but has the other schema, back it up and use an isolated database or a reviewed conversion. Do not stamp over the mismatch.
+
 ## Verification
 
 After setup, run the Python checks from the backend directory.
@@ -173,6 +175,73 @@ bash scripts/check_release.sh "$PUBLIC_URL"
 ```
 
 The default check writes one synthetic delivery. Pass only the origin in `PUBLIC_URL`, without a path or query string. It verifies the four public pages, actor and offer fields, order replay, payment gating, signed payment, forgery and replay rejection, rider assignment, support facts, an SSE snapshot with ETA and final delivery. It needs no admin token. Use `--probes-only` for a read-only check of health, readiness, OpenAPI and Swagger. To test all three bonuses, export `BATCHING_ENABLED=true SURGE_ENABLED=true` before starting Compose and append `--check-bonuses` to the release check. CI exercises this path with a temporary key.
+
+## Deploy for grading
+
+Use this path for a **disposable evaluation host**. One always-on Docker host runs PostgreSQL, Redis, migrations, the API, a separate dispatch worker and the browser behind Caddy. The grading key can authorize mock payments and the actor endpoint creates accounts. Use separate data and credentials for real users. For managed services, see [Production with Neon](#production-with-neon).
+
+### 1. Prepare a clean host
+
+Point a DNS name at the host. Allow inbound TCP 80 and 443. Install Git, Bash, OpenSSL, Python 3, uv and Docker with Compose 2.24.4 or newer. Run the next commands in one Bash shell. A dedicated Compose project name keeps the grading volumes separate from local development.
+
+```bash
+git clone https://github.com/MayankKandpal03/tomato-live-dispatch.git Tomato
+git clone https://github.com/MayankKandpal03/tomato-frontend.git "Tomato Frontend"
+cd Tomato
+```
+
+### 2. Set the host environment
+
+Keep real secrets in your host’s secret settings or a private file outside Git. The browser uses the same origin and needs no API keys. Commit only the [example configuration](.env.example). GitHub Actions supplies its own temporary test values.
+
+| Variable | What to set on this host |
+|---|---|
+| `SITE_ADDRESS` | Public DNS hostname without a scheme or path, such as `dispatch.example.org`. |
+| `POSTGRES_PASSWORD` | Fresh random hex for the local PostgreSQL container. Keep this value when reusing its volume. |
+| `JWT_SECRET` | Independent random value of at least 32 bytes. Use the same key across API instances. |
+| `WEBHOOK_SECRET` | Independent random key for the base configuration. |
+| `EVAL_WEBHOOK_SECRET` | The organizer’s exact key from the brief. The evaluation overlay injects this as `WEBHOOK_SECRET` into the API and worker. The release checker needs it exported too. |
+| `BATCHING_ENABLED`, `SURGE_ENABLED` | Set both to `true` for the bonus checks. Rate limiting is enabled by the evaluation overlay. |
+| `EVAL_ENABLED`, `DEMO_ENABLED`, `RUN_WORKER_IN_API` | The combined files select `true`, `false` and `false` respectively. Leave the worker as its own service. |
+| `DATABASE_URL`, `REDIS_URL` | The base stack constructs these internally. Only supply your own URLs in the [managed stack](#production-with-neon). |
+| `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY` | Optional. See [support](#support). Cloudflare also needs `CLOUDFLARE_ACCOUNT_ID`. Local tools work without a provider. |
+| `GEOCODER_URL`, `GEOCODER_COUNTRIES` | Optional backend address lookup. Explicit map pins work with a blank URL. |
+
+For a fresh grading checkout, the following creates the private file only if it does not exist. Replace the sample hostname. Keep the grading key in the current shell or a host secret manager.
+
+```bash
+export SITE_ADDRESS=dispatch.example.org
+if [[ ! -e .env ]]; then
+  (umask 077
+   set -C
+   cat > .env <<EOF
+SITE_ADDRESS=$SITE_ADDRESS
+POSTGRES_PASSWORD=$(openssl rand -hex 32)
+JWT_SECRET=$(openssl rand -hex 32)
+WEBHOOK_SECRET=$(openssl rand -hex 32)
+BATCHING_ENABLED=true
+SURGE_ENABLED=true
+RUN_WORKER_IN_API=false
+EOF
+  )
+fi
+read -rsp "Grading webhook key: " EVAL_WEBHOOK_SECRET
+echo
+export EVAL_WEBHOOK_SECRET
+```
+
+### 3. Start and verify
+
+```bash
+stack=(docker compose -p tomato-grading -f docker-compose.yml -f docker-compose.site.yml -f docker-compose.eval.yml)
+"${stack[@]}" config --quiet &&
+"${stack[@]}" up -d --build --wait &&
+"${stack[@]}" ps -a
+bash scripts/check_release.sh "https://$SITE_ADDRESS" --probes-only
+bash scripts/check_release.sh "https://$SITE_ADDRESS" --check-bonuses
+```
+
+Expect `migrate` to exit with code 0. Check `/health`, `/ready`, `/openapi.json` and `/docs` for HTTP 200. The second release check creates test data and exercises signed payment, dispatch, SSE, support, delivery, batching, surge and rate limiting. On a failure, inspect `"${stack[@]}" logs --tail 80 migrate api worker web` and the [troubleshooting table](#troubleshooting). Before handing over the origin, confirm that `/api/eval/actors` appears in Swagger and `/api/demo/session` is absent. Use the same Compose files, host variables and project name for subsequent updates.
 
 ## Production with Neon
 
@@ -242,6 +311,8 @@ Use JSON and `Authorization: Bearer <access_token>` for signed-in requests. Repl
 ## Identity
 
 Use `POST /api/auth/register` with `email`, an 8–256 character `password`, `name`, `phone` (7–15 digits with an optional leading +) and `role`. Log in at `POST /api/auth/login` and send the returned bearer token to `GET /api/auth/me`.
+
+A 422 registration error includes the request ID, a safe hint and `error.details.fields` for recognized invalid fields. For example, a malformed email returns `["email"]`. The API never includes submitted values in these hints. Spaces, parentheses and dashes in phone numbers are removed. Include at least one non-space password character. Missing customer pins use `home_lat` and `home_lng`, while kitchens use `lat` and `lng`. To try the full flow, use the registration example in [Swagger](http://127.0.0.1:8000/docs), choose a new email, log in with the same credentials, paste the token in **Authorize** and read `GET /api/auth/me`. Check the returned ID and role against the registration receipt.
 
 | Role | Additional registration fields |
 |---|---|
@@ -466,8 +537,11 @@ The controlled checks completed a shared two-order route, rejected the second pi
 |---|---|
 | `/health` works but `/ready` fails | Run `docker compose ps -a` and `docker compose logs --tail 80 migrate worker api`. Readiness checks the database migration revision, Redis and the dispatch heartbeat. It expires after 12 seconds without a successful poll. Idle polls with unacknowledged work cannot renew it. |
 | Missing evaluation or demo routes | Check the running API's `/openapi.json`. Recreate the API and worker with the intended flags. The evaluation overlay always disables demo payment. |
+| Registration returns 422 | Correct the fields in `error.details.fields`. Include a confirmed pin unless backend geocoding is enabled. A 409 on a repeated email means the account already exists. |
+| Authentication returns 401 | Log in with the registered email and password. Send `Authorization: Bearer <token>`. Check token expiry and consistent API signing keys. |
+| Registration or login returns 503 | Check `/ready` and the [migration notes](#migration-notes). The database and its actual columns must match this checkout. |
 | Payment returns 401 | Check the signing key, the server clock and the exact bytes sent. The evaluation overlay maps `EVAL_WEBHOOK_SECRET` to `WEBHOOK_SECRET` for the API and worker. The base stack uses `WEBHOOK_SECRET` directly. |
-| A paid order has no offers | Check `/ready`, recent GPS and heartbeats, slot and weight limits, distance from pickup and cooldown. Evaluation orders must also be ready. Inspect `GET /api/admin/invariants` with an admin token. |
+| A paid order has no offers | Check `/ready`, recent GPS and heartbeats, slot and weight limits, distance from pickup and cooldown. Confirm that the restaurant marked the paid order READY. Inspect `GET /api/admin/invariants` with an admin token. |
 | The map stops updating | Check that the stream starts with `snapshot`, the token is valid and the proxy flushes events. Reconnect for a current snapshot. |
 
 The API's [Prometheus endpoint](http://127.0.0.1:8000/metrics) includes offer outcomes, support selection, active streams, latency, queue depth and lag. Counters reflect events observed by each gateway. Use the admin audit for authoritative counts. The site gateway keeps metrics internal.

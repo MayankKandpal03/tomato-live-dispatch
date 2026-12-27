@@ -67,6 +67,13 @@ def error_response(request_id: str, exc: Exception) -> JSONResponse:
             status, code, message = 401, "INVALID_SIGNATURE", "Invalid signature"
         else:
             status, code, message = 422, "VALIDATION_ERROR", "Invalid request"
+            for issue in exc.errors():
+                if issue["type"] == "profile_fields":
+                    # Expose only fixed hints and field names from our profile validators.
+                    message = issue["msg"]
+                    details["fields"] = issue["ctx"]["fields"]
+                    logger.info("profile_invalid", fields=details["fields"])
+                    break
     elif isinstance(exc, HTTPException):
         status = exc.status_code
         # FastAPI reports invalid JSON byte encoding as a parsing error.

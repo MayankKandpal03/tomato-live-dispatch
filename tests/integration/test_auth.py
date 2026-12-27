@@ -6,11 +6,12 @@ import jwt
 import pytest
 from conftest import bearer
 from pydantic import SecretStr
-from sqlalchemy import update
+from sqlalchemy import select, text, update
 
 from app.core.db import Database
 from app.core.errors import AppError
-from app.modules.auth.models import Rider
+from app.modules.auth.models import Rider, User
+from app.modules.auth.schemas import Register
 from app.modules.auth.service import seed_admin
 
 
@@ -65,6 +66,61 @@ async def test_registration_login_and_seed(client, service_settings):
         assert await seed_admin(db, service_settings) == await seed_admin(db, service_settings)
     finally:
         await db.engine.dispose()
+
+
+async def test_registration_reports_fields_without_values(api, caplog):
+    url = "/api/auth/register"
+    payload = Register.model_json_schema()["examples"][0]
+    for values, fields, hint in (
+        ({"email": "sensitive@example.test"}, ["email"], "email address"),
+        ({"password": "xyz789", "phone": "private"}, ["password", "phone"], "7 to 15 digits"),
+        ({"home_lat": None, "home_lng": None}, ["home_lat", "home_lng"], "delivery location"),
+        ({"age": 0}, ["age"], "whole number"),
+        ({"address": "tiny"}, ["address"], "complete address"),
+        ({"address": {"city": "private"}}, ["address"], "complete address"),
+        ({"max_load_kg": -1}, ["max_load_kg"], "one weight limit"),
+        ({"vehicle_type": "bike"}, ["vehicle_type", "vehicle_number"], "registration number"),
+        ({"capacity": 2}, ["capacity"], "other roles"),
+    ):
+        response = await api.post(url, json=payload | values)
+        assert response.status_code == 422
+        error = response.json()["error"]
+        assert error["code"] == "VALIDATION_ERROR" and hint in error["message"]
+        assert error["details"] == {"fields": fields}
+        assert response.headers["X-Request-ID"] == error["request_id"]
+        for value in ("sensitive@", "xyz789", "private", payload["address"], payload["password"]):
+            assert value not in response.text and value not in caplog.text
+
+
+async def test_signup_without_provider_names_the_missing_pin(client):
+    payload = Register.model_json_schema()["examples"][0]
+    del payload["home_lat"], payload["home_lng"]
+    response = await client.post("/api/auth/register", json=payload)
+    assert response.status_code == 422
+    assert response.json()["error"]["details"] == {"fields": ["home_lat", "home_lng"]}
+
+
+async def test_signup_accepts_formatted_phone(client, state):
+    payload = Register.model_json_schema()["examples"][0]
+    email = f"phone-{uuid4()}@example.com"
+    response = await client.post(
+        "/api/auth/register", json=payload | {"email": email, "phone": "+91 (98765) 43210"}
+    )
+    assert response.status_code == 201
+    phone = await state.db.transaction(
+        lambda s: s.scalar(select(User.phone).where(User.email == email))
+    )
+    assert phone == "+919876543210"
+
+
+async def test_missing_schema_reports_unavailable(state, caplog):
+    with pytest.raises(AppError) as failure:
+        await state.db.transaction(
+            lambda s: s.execute(text("SELECT unknown_signup_field FROM users"))
+        )
+    assert failure.value.http_status == 503
+    assert failure.value.code == "SERVICE_UNAVAILABLE"
+    assert "unknown_signup_field" not in caplog.text
 
 
 async def test_disabled_hook(api):

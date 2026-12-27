@@ -27,7 +27,7 @@ async def register(state: State, data: Register) -> Registered:
     db: Database = state.db
     # ADDED: Finish optional external lookup before holding any database locks.
     if data.address and data.lat is None and data.home_lat is None:
-        place = await geocode.locate(state, data.address)
+        place = await geocode.locate(state, data.address, home=data.role == Role.CUSTOMER)
         if data.role == Role.CUSTOMER:
             data.home_lat, data.home_lng = place.lat, place.lng
         else:
