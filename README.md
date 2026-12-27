@@ -487,7 +487,19 @@ Use `--fast` to accept promptly. Normal mode ignores about 10% of offers and att
 
 `--check-bonuses` requires successful controlled deliveries before the random workload starts. One rider must accept two orders before pickup, reject an early stop and complete both deliveries. A second rider 6.1 km away must receive a surge offer after demand increases. Eleven simultaneous support requests must produce ten successes and one rate limit. These extra orders are outside the workload totals.
 
-The [Docker release test](tests/integration/test_release.py) also exercises a single API process with the embedded worker, ten database connections and five concurrent dispatches. It sends one order, then bursts of six and 20 orders in separate areas with prompt acceptances. It checks assignment consistency, tracking, delivery and zero expirations. It flags a first-offer p95 of 12 seconds or more, using the earlier one-order delay as a regression threshold. It tests cleanup only on its own disposable volumes.
+### CI dispatch measurements
+
+The [Docker release test](tests/integration/test_release.py) runs an API process with the embedded queue worker, ten database connections and five concurrent dispatches. Each group has its own pickup area. The [first three checks on commit b59aa21](https://github.com/MayankKandpal03/tomato-live-dispatch/actions/runs/52122276519/job/161169665984) ran on a GitHub Actions runner with PostgreSQL and Redis on the same machine. The simulator used prompt acceptance, with batching and surge disabled. First-offer times use server timestamps from READY to offer creation and exclude HTTP polling.
+
+| Orders / riders | First offer p50 | First offer p95 | Delivered | Last delivery from first checkout |
+|---|---:|---:|---:|---:|
+| 1 / 1 | 15 ms | 15 ms | 1 of 1 | 2.258 s |
+| 6 / 6 | 11 ms | 16 ms | 6 of 6 | 3.089 s |
+| 20 / 15 | 14 ms | 33 ms | 20 of 20 | 3.719 s |
+
+All 27 tracking streams ended. There were zero expired offers and zero assignment violations. These checks isolate application behavior from Railway placement and network latency.
+
+The release test now follows these cases with 300 orders and 100 moving riders over 120 seconds using normal rider responses, including deliberately ignored and late offers. It audits capacity, delivery and tracking, and flags first-offer p95 at or above the earlier 12-second single-order delay. It verifies cleanup only on its own disposable volumes.
 
 ### Local results
 

@@ -125,7 +125,7 @@ async def test_restart(release: Release) -> None:
 
 
 # ADDED: Repeat the reported bursts through HTTP with an embedded queue consumer.
-async def test_dispatch_bursts(release: Release, monkeypatch, capsys) -> None:
+async def test_dispatch_under_load(release: Release, monkeypatch, capsys) -> None:
     release.env.update(
         RUN_WORKER_IN_API="true",
         DB_POOL_SIZE="10",
@@ -152,18 +152,28 @@ async def test_dispatch_bursts(release: Release, monkeypatch, capsys) -> None:
     for name in ("ADMIN_EMAIL", "ADMIN_PASSWORD"):
         monkeypatch.setenv(name, release.env[name])
     address = await release.compose("port", "api", "8000")
+    limits = httpx.Limits(max_connections=180, max_keepalive_connections=35)
+    # ADDED: Only run the two-minute arrival schedule after all three small checks succeed.
+    cases = [(1, 1, 1), (6, 6, 1), (20, 15, 1), (300, 100, 120)]
     async with httpx.AsyncClient(
-        base_url="http://" + address, trust_env=False, timeout=15
+        base_url="http://" + address, trust_env=False, timeout=15, limits=limits
     ) as client:
-        for i, (orders, riders) in enumerate(((1, 1), (6, 6), (20, 15))):
+        for i, (orders, riders, duration) in enumerate(cases):
             # Keep earlier riders out of range while their 60-second presence is fresh.
             monkeypatch.setitem(ORIGIN, "lat", 26.0 + i)
-            args = SimpleNamespace(orders=orders, riders=riders, duration=1, seed=7, fast=True)
+            args = SimpleNamespace(
+                orders=orders, riders=riders, duration=duration, seed=7, fast=duration == 1
+            )
             with capsys.disabled():
                 report = await simulate(client, args, release.env["WEBHOOK_SECRET"].encode())
-            assert report["offer_p95_s"] < 12 and report["expired"] == 0
+            assert report["offer_p95_s"] < 12
+            if args.fast:
+                assert report["expired"] == 0
+            else:
+                assert report["ignored"] and report["late_rejected"] and report["expired"]
     # This fixture owns both volumes. Exercise the reset on completed deliveries, too.
     command = ("exec", "-T", "api", "python", "-m", "scripts.evaluation")
-    assert "'orders': 27" in await release.compose(*command)
-    assert "'orders': 27" in await release.compose(*command, "--reset")
+    expected = f"'orders': {sum(orders for orders, _, _ in cases)}"
+    assert expected in await release.compose(*command)
+    assert expected in await release.compose(*command, "--reset")
     assert "'orders': 0" in await release.compose(*command)
