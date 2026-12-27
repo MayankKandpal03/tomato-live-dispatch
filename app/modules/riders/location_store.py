@@ -14,6 +14,8 @@ from app.modules.riders.schemas import Nearby, Ping, Position
 
 GEO = "riders:geo"
 SEEN = "riders:last_seen"
+# ADDED: Riders whose free slot could end a waiting order's backoff.
+FREED = "riders:freed"
 STORE = """
 local rider, lat, lng, ts, now = unpack(ARGV)
 local old = redis.call('HMGET', KEYS[3], 'lat', 'lng', 'ts', 'observed')
@@ -30,7 +32,11 @@ else
 end
 redis.call('EXPIRE', KEYS[3], 86400)
 redis.call('GEOADD', KEYS[1], lng, lat, rider)
+local seen = redis.call('ZSCORE', KEYS[2], rider)
 redis.call('ZADD', KEYS[2], 'GT', now, rider)
+if not seen or tonumber(seen) <= tonumber(now) - tonumber(ARGV[7]) then
+    redis.call('SADD', KEYS[4], rider)
+end
 redis.call('PUBLISH', ARGV[6], rider)
 return changed
 """
@@ -54,20 +60,22 @@ return ids
 """
 
 
-async def store(redis: Redis, uid: UUID, data: Ping, now: datetime) -> bool:
+async def store(redis: Redis, uid: UUID, data: Ping, now: datetime, offline_seconds: int) -> bool:
     return bool(
         await redis.eval(
             STORE,
-            3,
+            4,
             GEO,
             SEEN,
             f"rider:{uid}:loc",
+            FREED,
             str(uid),
             data.lat,
             data.lng,
             data.ts if data.ts is not None else "",
             now.timestamp(),
             tracking_channel(redis),
+            offline_seconds,
         )
     )
 

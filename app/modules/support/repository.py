@@ -24,6 +24,12 @@ async def choices(db: AsyncSession, uid: UUID) -> list[UUID]:
     )
 
 
+# ADDED: With nothing active, the question is about the most recent order.
+async def latest(db: AsyncSession, uid: UUID) -> list[UUID]:
+    query = select(Order.id).where(Order.customer_id == uid)
+    return list(await db.scalars(query.order_by(Order.created_at.desc(), Order.id.desc()).limit(1)))
+
+
 async def timeline(db: AsyncSession, uid: UUID) -> list[str]:
     return list(
         await db.scalars(

@@ -2,7 +2,7 @@
 import asyncio
 from uuid import UUID, uuid4
 
-from conftest import bearer, status_body
+from conftest import bearer
 from sqlalchemy import event
 
 from app.modules.admin.repository import invariants
@@ -165,7 +165,7 @@ async def test_batched_delivery_and_reviews(client, state, cohort, ready_order, 
             response = await client.post(
                 path + "/status",
                 headers=bearer(first),
-                json=await status_body(client, customer, path, status),
+                json={"status": status},
             )
             assert response.status_code == 200
             if status == "DELIVERED":
@@ -244,9 +244,7 @@ async def test_batch_delivery_order(client, state, cohort, ready_order, assign, 
         r = await client.post(
             f"/api/orders/{o['id']}/status",
             headers=bearer(rider),
-            json=await status_body(
-                client, cohort["customers"][0], "/api/orders/" + o["id"], status
-            ),
+            json={"status": status},
         )
         return r.status_code
 
@@ -407,9 +405,7 @@ async def test_completed_batch_evidence(client, state, cohort, ready_order, ping
         res = await client.post(
             "/api/orders/" + o["id"] + "/status",
             headers=bearer(rider),
-            json=await status_body(
-                client, cohort["customers"][0], "/api/orders/" + o["id"], status
-            ),
+            json={"status": status},
         )
         assert res.status_code == 200
     clock.advance(3600)

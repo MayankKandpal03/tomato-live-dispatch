@@ -57,7 +57,7 @@ async def webhook(
     equal to the order total in paise.
 
     The default time tolerance is 300 seconds. Invalid signatures return 401 and repeated event
-    IDs return 409 by default. Payment commits stock and queues dispatch.
+    IDs return 409 by default. Payment commits stock. READY queues dispatch.
     A signed payment.failed event with the same order and amount releases a pending hold.
     """
     state = request.app.state

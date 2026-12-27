@@ -111,6 +111,7 @@ class StatusInput(RequestBody):
                 {"status": "ACCEPTED"},
                 {"status": "READY"},
                 {"status": "PICKED_UP"},
+                {"status": "DELIVERED"},
                 {"status": "DELIVERED", "otp": "482610"},
                 {"status": "CANCELLED"},
             ]

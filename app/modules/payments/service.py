@@ -59,8 +59,6 @@ async def apply(
             order.paid_at = now
         else:
             await settle_stock(session, order, now, paid=True)
-            if order.load_g:
-                order.next_dispatch_at = now
             order.payment_status = PaymentStatus.PAID
             order.paid_at = now
         if event.outcome != "APPLIED":

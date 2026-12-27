@@ -3,7 +3,7 @@ import asyncio
 from uuid import UUID, uuid4
 
 import pytest
-from conftest import bearer, status_body
+from conftest import bearer
 from sqlalchemy import func, update
 
 from app.modules.admin.repository import invariants
@@ -73,9 +73,7 @@ async def test_capacity_and_accept_replays(client, cohort, state, ping, ready_or
     ):
         result = await client.post(
             f"/api/orders/{item['order_id']}/status",
-            json=await status_body(
-                client, cohort["customers"][0], f"/api/orders/{item['order_id']}", status
-            ),
+            json={"status": status},
             headers=bearer(actor),
         )
         assert result.status_code == 200, result.text
@@ -226,3 +224,56 @@ async def test_batch_never_bypasses_closer_rider(state, client, cohort, ping, re
         "id"
     ]
     assert (await state.db.transaction(invariants))["violations"] == 0
+
+
+# ADDED: A waiting order must not sit out its backoff once a nearby rider has a free slot.
+@pytest.mark.parametrize("reason", ["online", "delivered", "declined"])
+async def test_free_rider_ends_backoff(
+    reason, client, state, clock, cohort, ping, ready_order, assign
+):
+    from app.modules.orders.repository import get
+    from app.modules.tracking.hub import relay
+    from app.modules.tracking.repository import unpublished
+
+    async def due(order):
+        row = await state.db.transaction(lambda s: get(s, UUID(order["id"])))
+        return row.next_dispatch_at <= clock.now()
+
+    async def settle():
+        while await state.db.transaction(unpublished):
+            await relay(state.db, state.redis, clock)
+        await queue.wake(state.db, state.redis, clock, state.settings)
+
+    # Other tests leave orders at the default point, so use a separate neighbourhood.
+    point = {"lat": 10 + uuid4().int % 10**6 / 10**5, "lng": 20.0}
+    body = {"riders": 1, "restaurants": 1, "customers": 1, "near": point, "rider_capacity": 1}
+    cohort.update((await client.post("/api/eval/actors", json=body)).json())
+    rider = cohort["riders"][0]
+    if reason != "online":
+        await ping(rider, **point)
+        first = await ready_order()
+        accept = await assign(first, rider, accept=reason == "delivered")
+    waiting = await ready_order()
+    for attempt in range(4):
+        await dispatch(state.db, state.redis, clock, state.settings, UUID(waiting["id"]), attempt)
+    await settle()
+    # A rider without a free slot, or no rider at all, must leave the backoff alone.
+    assert not await due(waiting)
+
+    if reason == "online":
+        await ping(rider, point["lat"] + 1, point["lng"])
+        await settle()
+        assert not await due(waiting)
+        await client.post(f"/api/riders/{rider['id']}/offline", headers=bearer(rider))
+        await ping(rider, **point)
+    elif reason == "delivered":
+        for status in ("PICKED_UP", "DELIVERED"):
+            result = await client.post(
+                f"/api/orders/{first['id']}/status", json={"status": status}, headers=bearer(rider)
+            )
+            assert result.status_code == 200
+    else:
+        url = accept.replace("/accept", "/decline")
+        assert (await client.post(url, headers=bearer(rider))).status_code == 200
+    await settle()
+    assert await due(waiting)

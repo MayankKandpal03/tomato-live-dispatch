@@ -46,6 +46,7 @@ async def run_worker(
         jobs.create_task(periodic(stop, 0.01, consume))
         jobs.create_task(periodic(stop, 1, lambda: queue.expire(db, redis)))
         jobs.create_task(periodic(stop, 1, lambda: reoffer_offline(db, redis, clock, settings)))
+        jobs.create_task(periodic(stop, 0.5, lambda: queue.wake(db, redis, clock, settings)))
         jobs.create_task(periodic(stop, 1, lambda: queue.reconcile(db, redis, clock)))
         jobs.create_task(periodic(stop, 0.3, lambda: relay(db, redis, clock)))
         jobs.create_task(periodic(stop, 60, lambda: scan(db, redis, settings, clock.now())))

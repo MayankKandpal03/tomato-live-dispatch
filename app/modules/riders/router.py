@@ -19,13 +19,15 @@ router = APIRouter(prefix="/api/riders", tags=["Riders"])
 async def location(id: UUID, data: Ping, actor: RiderUser, request: Request) -> dict[str, bool]:
     """
     Use your own rider ID and token. Send coordinates every five seconds. The optional `ts` is a
-    Unix timestamp in seconds. A delayed fix can renew presence without replacing a newer
-    position. Dispatch requires both a recent fix and a heartbeat.
+    Unix timestamp in seconds (including fractions) or milliseconds. A delayed fix can renew
+    presence without replacing a newer position. Dispatch requires a recent fix and heartbeat.
     """
     state = request.app.state
     service.check_rider(id, actor)
     await limit(request, "location", id)
-    await service.ping(state.redis, actor, data, state.clock.now())
+    await service.ping(
+        state.redis, actor, data, state.clock.now(), state.settings.rider_offline_seconds
+    )
     return {"received": True, "online": True}
 
 

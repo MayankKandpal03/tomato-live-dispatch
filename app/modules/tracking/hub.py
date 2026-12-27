@@ -15,7 +15,18 @@ from app.core.logging import logger
 from app.core.redis import tracking_channel
 from app.modules.orders import repository as orders
 from app.modules.orders.models import Order
+from app.modules.riders.location_store import FREED
 from app.modules.tracking import repository
+
+# ADDED: Every committed event that returns a slot to a rider.
+RELEASES = {
+    "DELIVERED",
+    "CANCELLED",
+    "OFFER_CANCELLED",
+    "OFFER_DECLINED",
+    "OFFER_EXPIRED",
+    "OFFER_REPLACED",
+}
 
 
 async def relay(db: Database, redis: Redis, clock: Clock) -> None:
@@ -26,6 +37,8 @@ async def relay(db: Database, redis: Redis, clock: Clock) -> None:
     async with redis.pipeline(transaction=False) as pipe:
         for item in events:
             pipe.publish(channel, str(item.order_id))
+            if item.type in RELEASES and item.data.get("rider_id"):
+                pipe.sadd(FREED, item.data["rider_id"])
             if item.type.startswith("OFFER_") or item.type == "ASSIGNED":
                 pipe.publish(
                     channel,

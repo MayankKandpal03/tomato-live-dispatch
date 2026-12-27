@@ -9,7 +9,7 @@ from app.core.clock import Clock
 from app.core.config import Settings
 from app.core.db import Database
 from app.core.errors import AppError
-from app.modules.auth.models import EVALUATION, Rider
+from app.modules.auth.models import Rider
 from app.modules.auth.schemas import Actor
 from app.modules.dispatch import repository
 from app.modules.dispatch.models import Offer, OfferStatus
@@ -21,10 +21,7 @@ from app.modules.riders.location_store import fresh_point
 
 def available(order: Order) -> bool:
     return (
-        (
-            order.status == Status.READY
-            or (order.sandbox_id != EVALUATION and order.status in (Status.PLACED, Status.ACCEPTED))
-        )
+        order.status == Status.READY
         and order.rider_id is None
         and order.payment_status == PaymentStatus.PAID
     )
@@ -102,9 +99,18 @@ async def respond(
             if offer.status == OfferStatus.CANCELLED:
                 raise AppError("ORDER_UNAVAILABLE", 409, "Order unavailable")
             raise AppError("OFFER_NOT_PENDING", 409, "Offer no longer pending")
-        if not available(order):
-            raise AppError("ORDER_UNAVAILABLE", 409, "Order unavailable")
         rider = await repository.locked_rider(session, offer.rider_id)
+        if not available(order):
+            # FIXED: Retire pre-READY reservations left by a previous worker version.
+            await release(
+                session,
+                order,
+                offer,
+                rider,
+                OfferStatus.CANCELLED,
+                await repository.wall_time(session),
+            )
+            return target, None, OfferStatus.CANCELLED
         # FIXED: An offline sweep can race a new ping, cancellation or acceptance.
         result = action
         point = None
@@ -179,6 +185,8 @@ async def respond(
 
     target, attempt, result = await db.transaction(work)
     # Commit the expired reservation before returning the conflict.
+    if result == OfferStatus.CANCELLED and actor is not None:
+        raise AppError("ORDER_UNAVAILABLE", 409, "Order unavailable")
     if result == OfferStatus.EXPIRED and actor is not None:
         raise AppError("OFFER_EXPIRED", 409, "Offer expired")
     if result == OfferStatus.REPLACED and action == OfferStatus.ACCEPTED:

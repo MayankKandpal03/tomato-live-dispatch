@@ -119,7 +119,7 @@ async def claim(db: AsyncSession, now: datetime) -> list[tuple[UUID, int]]:
     orders = await db.scalars(
         select(Order)
         .where(
-            Order.status.in_([Status.PLACED, Status.ACCEPTED, Status.READY]),
+            Order.status == Status.READY,
             Order.payment_status == PaymentStatus.PAID,
             Order.rider_id.is_(None),
             Order.next_dispatch_at <= now,
@@ -137,6 +137,40 @@ async def claim(db: AsyncSession, now: datetime) -> list[tuple[UUID, int]]:
 
 
 load = Rider.active_orders + Rider.reserved_slots
+
+
+# ADDED: One worker batch can contain a whole fleet coming online together.
+async def wake(db: AsyncSession, now: datetime, points: dict[UUID, Point], radius: float) -> None:
+    riders = list(
+        await db.scalars(
+            select(Rider).where(Rider.id.in_(points.keys()), Rider.is_active, load < Rider.capacity)
+        )
+    )
+    if not riders:
+        return
+    # shortcut: page past 300 if timed retries start delaying older neighbourhoods.
+    waiting = await db.scalars(
+        select(Order)
+        .where(
+            Order.status == Status.READY,
+            Order.payment_status == PaymentStatus.PAID,
+            Order.rider_id.is_(None),
+            Order.dispatch_attempts > 0,
+            Order.next_dispatch_at > now,
+        )
+        .order_by(Order.ready_at, Order.id)
+        .limit(300)
+        .with_for_update(skip_locked=True)
+    )
+    for order in waiting:
+        pickup = Point(lat=order.pickup_lat, lng=order.pickup_lng)
+        if any(
+            rider.sandbox_id == order.sandbox_id
+            and rider.load_g + order.load_g <= rider.max_load_g
+            and distance_m(points[rider.id], pickup) <= radius
+            for rider in riders
+        ):
+            order.next_dispatch_at = now
 
 
 async def eligible(
@@ -195,7 +229,7 @@ async def pressure(
     rows = await db.execute(
         select(Order.pickup_lat, Order.pickup_lng, func.count())
         .where(
-            Order.status.in_([Status.PLACED, Status.ACCEPTED, Status.READY]),
+            Order.status == Status.READY,
             Order.rider_id.is_(None),
             Order.next_dispatch_at.is_not(None),
             Order.payment_status == PaymentStatus.PAID,
@@ -219,7 +253,7 @@ async def partners(db: AsyncSession, riders: list[UUID]) -> dict[UUID, Order]:
     rows = await db.scalars(
         select(Order)
         .where(
-            Order.status.in_([Status.PLACED, Status.ACCEPTED, Status.READY]),
+            Order.status == Status.READY,
             Order.rider_id.in_(riders),
             Order.batched_with.is_(None),
         )

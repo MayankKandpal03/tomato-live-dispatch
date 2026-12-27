@@ -90,3 +90,19 @@ async def test_future_clock_cannot_freeze_dispatch(state, clock, cohort, ping):
     await ping(rider, 28.72, ts=int(clock.now().timestamp()))
     sample = await location_store.position(state.redis, UUID(rider["id"]), clock.now(), 60)
     assert sample.point.lat == 28.72
+
+
+async def test_device_timestamp_units(state, clock, cohort, ping):
+    rider = cohort["riders"][0]
+    now = int(clock.now().timestamp())
+    for lat, ts in (
+        (28.62, now - 3),
+        (28.63, (now - 2) * 1000),
+        (28.64, now - 1 + 0.5),
+        (28.65, now * 1000 - 200),
+    ):
+        assert (await ping(rider, lat, ts=ts)).status_code == 200
+        sample = await location_store.position(state.redis, UUID(rider["id"]), clock.now(), 60)
+        assert sample.point.lat == lat
+    for ts in (True, "5", -1, -0.1):
+        assert (await ping(rider, ts=ts)).status_code == 422

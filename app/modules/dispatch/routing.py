@@ -31,11 +31,7 @@ def route(
     first: Order, second: Order, rider: Point, settings: Settings
 ) -> tuple[bool, UUID] | None:
     # True means the existing customer receives the second drop.
-    if (
-        first.status not in (Status.PLACED, Status.ACCEPTED, Status.READY)
-        or first.batched_with
-        or first.id == second.id
-    ):
+    if first.status != Status.READY or first.batched_with or first.id == second.id:
         return None
     a, b = pickup(first), pickup(second)
     x, y = drop(first), drop(second)

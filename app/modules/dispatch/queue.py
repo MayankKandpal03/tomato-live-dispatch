@@ -16,6 +16,7 @@ from app.modules.dispatch.matcher import dispatch
 from app.modules.dispatch.models import OfferStatus
 from app.modules.orders import repository as orders
 from app.modules.orders.models import Order
+from app.modules.riders.location_store import FREED, positions
 
 STREAM = "stream:dispatch"
 GROUP = "dispatchers"
@@ -42,6 +43,21 @@ async def reconcile(db: Database, redis: Redis, clock: Clock) -> None:
             for uid, attempt in tasks:
                 pipe.xadd(STREAM, {"order_id": str(uid), "round_no": str(attempt)}, maxlen=10000)
             await pipe.execute()
+
+
+# ADDED: A missed hint only delays the next match until the durable retry time.
+async def wake(db: Database, redis: Redis, clock: Clock, settings: Settings) -> None:
+    freed: Any = await redis.spop(FREED, 200)
+    if not freed:
+        return
+    riders = {UUID(uid.decode()) for uid in freed}
+    now = clock.now()
+    seconds = settings.rider_offline_seconds
+    samples = await positions(redis, riders, now, seconds)
+    points = {uid: p.point for uid, p in samples.items() if p.fresh(now, seconds)}
+    if points:
+        radius = max(settings.dispatch_radius_km * 1000, 8000 if settings.surge_enabled else 0)
+        await db.transaction(lambda s: repository.wake(s, now, points, radius))
 
 
 async def expire(db: Database, redis: Redis) -> None:

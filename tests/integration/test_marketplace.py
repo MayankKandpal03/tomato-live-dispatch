@@ -133,7 +133,7 @@ async def test_discovery_checkout_stock_race(client, market, pay, clock, state):
     assert (await stock())["remaining"] == 0
 
 
-async def test_weight_paid_dispatch_otp_and_release(client, market, state, ping, pay, clock):
+async def test_weight_ready_dispatch_otp_and_release(client, market, state, ping, pay, clock):
     kitchen, customer, dishes, _ = market
     rider = await account(client, "rider")
     actor = bearer(rider)
@@ -148,6 +148,13 @@ async def test_weight_paid_dispatch_otp_and_release(client, market, state, ping,
     assert (await client.get(url + "/offers/details", headers=actor)).json() == []
     for o in orders:
         await pay(o)
+        for status in ("ACCEPTED", "READY"):
+            await match(o)
+            assert (await client.get(url + "/offers/details", headers=actor)).json() == []
+            response = await client.post(
+                f"/api/orders/{o['id']}/status", json={"status": status}, headers=bearer(kitchen)
+            )
+            assert response.status_code == 200
     await asyncio.gather(*(match(o) for o in orders))
     offers = (await client.get(url + "/offers/details", headers=actor)).json()
     assert len(offers) == 1 and offers[0]["load_g"] == 600
@@ -161,9 +168,6 @@ async def test_weight_paid_dispatch_otp_and_release(client, market, state, ping,
             path + "/status", headers=bearer(who), json={"status": status, **extra}
         )
 
-    assert (await stage("PICKED_UP")).status_code == 409
-    for status in ["ACCEPTED", "READY"]:
-        assert (await stage(status, kitchen)).status_code == 200
     assert (await stage("PICKED_UP")).status_code == 200
 
     async def code():

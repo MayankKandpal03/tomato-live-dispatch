@@ -156,6 +156,7 @@ async def cohort(client: AsyncClient, state) -> AsyncIterator[dict]:
         uid = rider["id"]
         await state.redis.zrem("riders:geo", uid)
         await state.redis.zrem("riders:last_seen", uid)
+        await state.redis.srem("riders:freed", uid)
         await state.redis.delete(f"rider:{uid}:loc")
 
 
@@ -169,13 +170,6 @@ def ping(client):
         )
 
     return send
-
-
-async def status_body(client, customer, path, status):
-    body = {"status": status}
-    if status == "DELIVERED":
-        body["otp"] = (await client.get(path + "/otp", headers=bearer(customer))).json()["otp"]
-    return body
 
 
 def bearer(identity: dict) -> dict[str, str]:

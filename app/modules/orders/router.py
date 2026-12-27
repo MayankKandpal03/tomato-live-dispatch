@@ -130,8 +130,8 @@ async def transition(
 ) -> OrderView:
     """
     The restaurant moves a paid order from `PLACED` to `ACCEPTED`, then to `READY`. Dispatch
-    starts at payment for menu orders. The assigned rider posts `PICKED_UP`, then
-    `DELIVERED` with the customer’s six-digit otp.
+    starts in the worker after READY commits. The assigned rider posts `PICKED_UP`, then
+    `DELIVERED` with the customer’s six-digit OTP. Evaluation actors may omit the code.
 
     The customer may cancel while `PLACED`. The restaurant may cancel before pickup. Admins may
     perform legal transitions. An unpaid acceptance or an invalid transition returns 409.
@@ -141,5 +141,5 @@ async def transition(
         db, order_id, actor, data, state.clock, state.settings, state.redis
     )
     if result.status == Status.READY:
-        await enqueue(state.redis, order_id, 0)
+        await enqueue(state.redis, order_id, result.dispatch_attempts)
     return (await service.current(state, result))[0]

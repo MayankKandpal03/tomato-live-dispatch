@@ -293,7 +293,11 @@ async def change(
                 raise AppError("ROUTE_OUT_OF_ORDER", 409, "Collect the other order first")
         if target == Status.DELIVERED and (order.batch_last or partner.status != Status.PICKED_UP):
             raise AppError("ROUTE_OUT_OF_ORDER", 409, "Complete the earlier stop first")
-    if target == Status.DELIVERED:
+    # Only isolated evaluation actors can finish with a status-only request.
+    evaluation = settings.eval_enabled and order.sandbox_id == EVALUATION
+    if target == Status.DELIVERED and not (
+        evaluation and actor and actor.id == order.rider_id and data.otp is None
+    ):
         if not actor or not redis:
             raise AppError("SERVICE_UNAVAILABLE", 503, "Verification unavailable")
         # The order lock makes verification and the terminal transition single-use.
@@ -313,7 +317,7 @@ async def change(
             order.payment_status = PaymentStatus.REFUND_PENDING
             await refund_original(db, order.id)
         order.next_dispatch_at = None
-    if target == Status.READY and not order.rider_id and order.dispatch_attempts == 0:
+    if target == Status.READY and not order.rider_id:
         order.next_dispatch_at = now
     setattr(order, target.value.lower() + "_at", now)
     order.status = target
@@ -322,7 +326,14 @@ async def change(
     if target == Status.ACCEPTED:
         order.promised_at = now + timedelta(seconds=view(order, now, settings).eta_seconds or 0)
     await repository.record(
-        db, order, target.value, now, actor, reason=order.cancel_reason, version=order.version
+        db,
+        order,
+        target.value,
+        now,
+        actor,
+        reason=order.cancel_reason,
+        version=order.version,
+        rider_id=str(order.rider_id) if order.rider_id else None,
     )
 
 

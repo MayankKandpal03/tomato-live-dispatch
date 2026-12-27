@@ -77,9 +77,9 @@ MESSAGES = {
         "Main order ka status ya deri ka karan bata sakta hoon.",
     ),
     "EMPTY": (
-        "You have no active orders.",
-        "आपका कोई चालू ऑर्डर नहीं है।",
-        "Aapka koi active order nahi hai.",
+        "You have no orders yet.",
+        "आपका अभी कोई ऑर्डर नहीं है।",
+        "Aapka abhi koi order nahi hai.",
     ),
 }
 
@@ -118,20 +118,24 @@ async def ask(state: State, actor: Actor, data: Question) -> Answer:
     language = ("en", "hi", "hi-en").index(locale)
     delay = bool(re.search(r"\b(late|delay\w*|slow|deri?)\b|देरी|देर", text))
     topic = re.search(
-        r"\b(order|eta|delivery|rider|food|tracking|status)\b|ऑर्डर|डिलीवरी|राइडर|खाना", text
-    )
-    short = re.fullmatch(
-        r"(?:why is it late|where is it|when will it arrive|track it|late|delay|"
-        r"kaha\w* hai|kab aayega|der kyu hai|कहाँ है|कब आएगा|देर क्यों है)[ ?!।]*",
+        r"\b(orders?|eta|deliver\w*|rider|food|track\w*|status|arriv\w*|how long will it take)\b|"
+        r"ऑर्डर|डिलीवरी|राइडर|खाना",
         text,
     )
-    if not topic and not short:
+    short = re.fullmatch(
+        r"(?:where is it|kaha\w* hai|kab aayega|कहाँ है|कब आएगा)[ ?!।]*",
+        text,
+    )
+    # FIXED: A question about lateness is about the order, however it is phrased.
+    if not (topic or delay or short):
         return Answer(answer=MESSAGES["UNRELATED"][language])
     ids = (
         []
         if data.order_id
         else await state.db.transaction(lambda s: repository.choices(s, actor.id))
     )
+    if not ids and not data.order_id:
+        ids = await state.db.transaction(lambda s: repository.latest(s, actor.id))
     if not ids and not data.order_id:
         return Answer(answer=MESSAGES["EMPTY"][language])
     uid = data.order_id or ids[0]

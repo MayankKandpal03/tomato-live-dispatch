@@ -230,3 +230,36 @@ async def test_prior_payment_delay_does_not_hide_current_shortage(
         json={"order_id": order["id"], "question": "Why is it late?"},
     )
     assert answer.json()["delay_reason"] == "NO_RIDER_AVAILABLE"
+
+
+# ADDED: Customers rarely use the exact sample questions.
+async def test_common_phrasing_reads_the_order(client, cohort, ready_order, clock):
+    order = await ready_order()
+    clock.advance(3600)
+    for question, delay in (
+        ("why so late?", True),
+        ("What's causing the delay?", True),
+        ("Is it late", True),
+        ("kyu late ho raha hai", True),
+        ("Has it been delivered yet?", False),
+        ("When will it arrive at my door?", False),
+        ("how long will it take?", False),
+    ):
+        response = await client.post(
+            "/api/support/ask",
+            headers=bearer(cohort["customers"][0]),
+            json={"question": question, "order_id": order["id"]},
+        )
+        result = response.json()
+        assert result["status"] == "READY", question
+        assert result["delay_reason"] == ("NO_RIDER_AVAILABLE" if delay else None), question
+
+
+async def test_last_order_answers_when_none_is_active(client, cohort, place):
+    order = await place()
+    user = bearer(cohort["customers"][0])
+    url = f"/api/orders/{order['id']}/status"
+    await client.post(url, json={"status": "CANCELLED"}, headers=user)
+    question = {"question": "Where is my order?"}
+    answer = (await client.post("/api/support/ask", headers=user, json=question)).json()
+    assert answer["order_id"] == order["id"] and answer["status"] == "CANCELLED"
