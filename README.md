@@ -133,6 +133,8 @@ Compose builds internal PostgreSQL 18 and Redis 7.4 URLs for the API, worker and
 
 ### Migration notes
 
+Run `alembic upgrade head` once in the backend's pre-deploy step. [Alembic](migrations/env.py) takes a PostgreSQL advisory lock for the current schema before checking `alembic_version`. Overlapping deploys wait up to 30 seconds for a lock. Each migration statement has a 60-second limit. Both settings expire when the transaction ends. The API and worker retain their usual timeouts.
+
 [Revision 0009](migrations/versions/0009_marketplace.py) adds menus, profiles, inventory, carrying weight and demo isolation. Back up persistent databases first. Finish or release any work above two slots per rider before migrating. Existing customers can save their address from **Edit address**. Existing kitchens need to add five distinct dishes to be discoverable. Pre-migration riders receive a 15 kg limit.
 
 This version needs no new migration. Use this repository's revision 0009. Another checkout with a different 0009 schema cannot share this database safely. Check for `orders.sandbox_id`, `riders.load_g`, `dishes.sold` and `dishes.held` before switching an existing database. A revision number alone cannot distinguish two different migrations.
@@ -535,6 +537,8 @@ The controlled checks completed a shared two-order route, rejected the second pi
 
 | Symptom | What to check |
 |---|---|
+| Lock timeout creating `alembic_version` | Check for another migration on the same database. Let it finish, then retry one deploy. If it recurs, inspect `pg_blocking_pids(pid)` in `pg_stat_activity` during the wait. Keep the database and migration history intact. |
+| API domain shows a host's 404 page | Open `/health` and `/docs`. The API alone returns JSON 404 at `/`. If the host's page also appears at `/health`, check the active deployment, domain, environment and target port `8000`. |
 | `/health` works but `/ready` fails | Run `docker compose ps -a` and `docker compose logs --tail 80 migrate worker api`. Readiness checks the database migration revision, Redis and the dispatch heartbeat. It expires after 12 seconds without a successful poll. Idle polls with unacknowledged work cannot renew it. |
 | Missing evaluation or demo routes | Check the running API's `/openapi.json`. Recreate the API and worker with the intended flags. The evaluation overlay always disables demo payment. |
 | Registration returns 422 | Correct the fields in `error.details.fields`. Include a confirmed pin unless backend geocoding is enabled. A 409 on a repeated email means the account already exists. |

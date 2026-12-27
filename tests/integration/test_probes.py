@@ -19,6 +19,7 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.core.probes import HEAD
 
 
 @pytest.fixture
@@ -49,14 +50,15 @@ class Schema:
     def __init__(self, engine: AsyncEngine) -> None:
         self.engine = engine
 
-    async def upgrade(self) -> None:
-        def migrate(connection: Connection) -> None:
-            config = Config(Path(__file__).resolve().parents[2] / "alembic.ini")
-            config.attributes["connection"] = connection
-            command.upgrade(config, "head")
+    # UPDATED: A deploy can finish its DDL before its transaction commits.
+    def migrate(self, connection: Connection) -> None:
+        config = Config(Path(__file__).resolve().parents[2] / "alembic.ini")
+        config.attributes["connection"] = connection
+        command.upgrade(config, "head")
 
+    async def upgrade(self) -> None:
         async with self.engine.begin() as connection:
-            await connection.run_sync(migrate)
+            await connection.run_sync(self.migrate)
 
 
 @pytest.fixture
@@ -93,6 +95,22 @@ async def test_revision_gate(api: AsyncClient, behind_head: Schema, app) -> None
     assert (await api.get("/ready")).status_code == 503
     await behind_head.upgrade()
     assert (await api.get("/ready")).status_code == 200
+
+
+# ADDED: The second deploy must wait before trying to create alembic_version.
+async def test_overlapping_first_upgrades(behind_head: Schema, app: FastAPI) -> None:
+    waiting = text(
+        "SELECT locktype FROM pg_locks WHERE NOT granted "
+        "AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+    )
+    async with asyncio.TaskGroup() as tasks, behind_head.engine.begin() as first:
+        await first.run_sync(behind_head.migrate)
+        tasks.create_task(behind_head.upgrade())
+        async with asyncio.timeout(5):
+            while (lock := await first.scalar(waiting)) is None:  # noqa: ASYNC110 - PostgreSQL
+                await asyncio.sleep(0.01)
+        assert lock == "advisory"
+    assert await app.state.db.at_head(HEAD)
 
 
 async def test_wrong_marketplace_schema(api: AsyncClient, behind_head: Schema, app) -> None:

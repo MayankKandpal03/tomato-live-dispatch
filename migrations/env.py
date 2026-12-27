@@ -19,6 +19,12 @@ from app.modules.support import models as support  # noqa: F401
 def migrate(connection: Connection) -> None:
     context.configure(connection=connection, target_metadata=Base.metadata)
     with context.begin_transaction():
+        # FIXED: Serialize deploys before Alembic checks for its own version table.
+        connection.exec_driver_sql("SET LOCAL statement_timeout = '60s'")
+        connection.exec_driver_sql("SET LOCAL lock_timeout = '30s'")
+        connection.exec_driver_sql(
+            "SELECT pg_advisory_xact_lock(hashtext('tomato.alembic'), hashtext(current_schema()))"
+        )
         context.run_migrations()
 
 
