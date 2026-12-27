@@ -489,17 +489,25 @@ Use `--fast` to accept promptly. Normal mode ignores about 10% of offers and att
 
 ### CI dispatch measurements
 
-The [Docker release test](tests/integration/test_release.py) runs an API process with the embedded queue worker, ten database connections and five concurrent dispatches. Each group has its own pickup area. The [first three checks on commit b59aa21](https://github.com/MayankKandpal03/tomato-live-dispatch/actions/runs/52122276519/job/161169665984) ran on a GitHub Actions runner with PostgreSQL and Redis on the same machine. The simulator used prompt acceptance, with batching and surge disabled. First-offer times use server timestamps from READY to offer creation and exclude HTTP polling.
+The [full dispatch run on commit ef72bb6](https://github.com/MayankKandpal03/tomato-live-dispatch/actions/runs/52123633361/job/161173991802) delivered **300 of 300 orders with zero assignment or capacity violations**. The [release test](tests/integration/test_release.py) used one API process with the embedded queue worker, ten database connections and five concurrent dispatches. The API, PostgreSQL and Redis ran on the same GitHub Actions machine. These timings exclude external network latency. Railway results are [listed separately](#live-measurements).
 
-| Orders / riders | First offer p50 | First offer p95 | Delivered | Last delivery from first checkout |
+The simulator sent 300 orders over 119.614 seconds to 100 moving riders with two slots each. It used seed 7, normal rider responses and rate limiting. Batching and surge were disabled during this workload and passed separate delivery checks. First-offer latency measures READY to the first persisted offer, excluding rider polling.
+
+| Time from first order | Created | Offered | Assigned | Delivered |
 |---|---:|---:|---:|---:|
-| 1 / 1 | 15 ms | 15 ms | 1 of 1 | 2.258 s |
-| 6 / 6 | 11 ms | 16 ms | 6 of 6 | 3.089 s |
-| 20 / 15 | 14 ms | 33 ms | 20 of 20 | 3.719 s |
+| 120 seconds | 300 | 299 | 260 | 259 |
+| 186.898 seconds | 300 | 300 | 300 | 300 |
 
-All 27 tracking streams ended. There were zero expired offers and zero assignment violations. These checks isolate application behavior from Railway placement and network latency.
+The simulator deliberately ignored 38 offers and attempted to accept 19 after the deadline. All 57 expired and all 19 late attempts were rejected. All 20 sampled tracking streams ended. The same run also tested three small groups with prompt acceptance in separate pickup areas.
 
-The release test now follows these cases with 300 orders and 100 moving riders over 120 seconds using normal rider responses, including deliberately ignored and late offers. It audits capacity, delivery and tracking, and flags first-offer p95 at or above the earlier 12-second single-order delay. It verifies cleanup only on its own disposable volumes.
+| Orders / riders | First offer p50 | First offer p95 | Expired offers | Violations |
+|---|---:|---:|---:|---:|
+| 1 / 1 | 27 ms | 27 ms | 0 | 0 |
+| 6 / 6 | 13 ms | 27 ms | 0 | 0 |
+| 20 / 15 | 16 ms | 39 ms | 0 | 0 |
+| 300 / 100 | 19 ms | 41 ms | 57 | 0 |
+
+The test flags a first-offer p95 of 12 seconds or more, using the earlier single-order delay as a regression threshold. It exercises evaluation cleanup only on its own disposable volumes.
 
 ### Local results
 
