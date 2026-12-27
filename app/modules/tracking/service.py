@@ -60,6 +60,7 @@ async def frames(state: State, order: Order, actor: Actor) -> AsyncGenerator[Fra
                 "status": order.status,
                 "batched": view.batched,
                 "stops_before_you": view.stops_before_you,
+                "pickups_before_you": view.pickups_before_you,
                 "version": order.version,
                 "pickup": view.pickup.model_dump(),
                 "drop": view.drop.model_dump(),
@@ -105,6 +106,7 @@ async def frames(state: State, order: Order, actor: Actor) -> AsyncGenerator[Fra
                             "eta_at": None,
                             "batched": False,
                             "stops_before_you": 0,
+                            "pickups_before_you": 0,
                             "stale": False,
                             "offline": False,
                         }
@@ -120,6 +122,7 @@ async def frames(state: State, order: Order, actor: Actor) -> AsyncGenerator[Fra
                     "offline",
                     "eta_seconds",
                     "stops_before_you",
+                    "pickups_before_you",
                     "otp_ready",
                 )
             ):

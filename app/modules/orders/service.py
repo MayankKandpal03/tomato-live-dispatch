@@ -132,11 +132,15 @@ def view(
             )
         )
         point = sample.point if sample and not result.stale else None
+        # ADDED: Independent jobs can add a pickup without changing this order's version.
+        result.pickups_before_you = int(bool(active) and order.status != Status.PICKED_UP)
         if partner and (result.batched or point):
             # FIXED: Show only this customer's stop, including distance via earlier stops.
             stops = itinerary([order, partner], point, first_pickup, settings)
             own = next(s for s in stops if s.order_id == order.id and s.kind == "drop")
-            result.stops_before_you = sum(s.kind == "drop" for s in stops[: stops.index(own)])
+            before = stops[: stops.index(own)]
+            result.stops_before_you = sum(s.kind == "drop" for s in before)
+            result.pickups_before_you = len(before) - result.stops_before_you
             result.eta_seconds = own.eta_seconds
             result.remaining_m = own.distance_m if point else None
         else:

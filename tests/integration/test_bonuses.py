@@ -46,6 +46,7 @@ async def test_batch_eta_and_page_follow_accepted_pickups(
     detail = (await client.get("/api/orders/" + first["id"], headers=customer)).json()
     # From B, travel B -> A -> B -> A, with two pickup waits and one handover.
     assert detail["eta_seconds"] == 322
+    assert detail["pickups_before_you"] == 2
     route = f"/api/riders/{rider['id']}/route"
     assert (await client.get(route, headers=customer)).status_code == 403
     stops = (await client.get(route, headers=bearer(rider))).json()

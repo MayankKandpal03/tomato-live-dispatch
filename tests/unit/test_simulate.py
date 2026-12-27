@@ -40,3 +40,23 @@ def test_progress_excludes_drain():
         "within_120s": {"created": 1, "offered": 1, "assigned": 1, "delivered": 0},
         "last_delivery_s": 121,
     }
+
+
+def test_compare_eta_on_the_same_route():
+    import pytest
+
+    from scripts.simulate import check_approach
+
+    start = {
+        "version": 2,
+        "remaining_m": 779,
+        "eta_seconds": 286,
+        "stops_before_you": 0,
+        "pickups_before_you": 1,
+    }
+    closer = start | {"remaining_m": 668, "eta_seconds": 322}
+    assert not check_approach(start, closer | {"pickups_before_you": 2})
+    assert not check_approach(start, closer | {"stops_before_you": 1})
+    assert check_approach(start, closer | {"eta_seconds": 262})
+    with pytest.raises(RuntimeError, match="ETA rose"):
+        check_approach(start, closer)

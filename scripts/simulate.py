@@ -278,6 +278,18 @@ async def check_delivery(client, secret, scenario, require_live_ai=False):
         print("Passed support rate limit check")
 
 
+# FIXED: Adding a pickup or drop can increase ETA even as the rider gets closer.
+def check_approach(previous, frame):
+    if not previous or any(
+        previous[key] != frame[key] for key in ("version", "pickups_before_you", "stops_before_you")
+    ):
+        return False
+    if frame["remaining_m"] >= previous["remaining_m"] - 10:
+        return False
+    require(frame["eta_seconds"] <= previous["eta_seconds"] + 1, "ETA rose during approach")
+    return True
+
+
 async def simulate(client, args, secret):
     admin = os.getenv("ADMIN_TOKEN")
     if not admin and os.getenv("ADMIN_EMAIL") and os.getenv("ADMIN_PASSWORD"):
@@ -329,23 +341,12 @@ async def simulate(client, args, secret):
             async for line in stream.aiter_lines():
                 if line.startswith("data: "):
                     frame = json.loads(line[6:])
-                    if frame.get("rider") and not frame["stale"] and not frame.get("batched"):
-                        point = frame["rider"]
-                        target = frame["drop" if frame["status"] == "PICKED_UP" else "pickup"]
-                        metres = math.hypot(
-                            (point["lat"] - target["lat"]) * 111000,
-                            (point["lng"] - target["lng"]) * 97000,
-                        )
-                        if (
-                            previous
-                            and previous[0] == frame["version"]
-                            and metres < previous[1] - 10
-                        ):
+                    if frame.get("rider") and not frame["stale"]:
+                        if check_approach(previous, frame):
                             counts["eta_approaches"] += 1
-                            require(
-                                frame["eta_seconds"] <= previous[2] + 1, "ETA rose during approach"
-                            )
-                        previous = (frame["version"], metres, frame["eta_seconds"])
+                        previous = frame
+                    else:
+                        previous = None
                     continue
                 if line.startswith("event: "):
                     name = line[7:]

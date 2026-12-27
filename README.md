@@ -440,7 +440,7 @@ Connect to `/socket.io` with the WebSocket transport and pass the bearer token v
 
 ### ETA and recovery
 
-The estimate combines remaining preparation, pickup and handover time with the remaining route. The default model multiplies straight-line distance by 1.3 and assumes 22 km/h. `remaining_m` reports remaining distance when a position is available. `eta_seconds` is the remaining duration. `eta_at` is UTC. Both become null at delivery or cancellation.
+The estimate combines remaining preparation, pickup and handover time with the remaining route. The default model multiplies straight-line distance by 1.3 and assumes 22 km/h. `remaining_m` reports remaining route distance when a position is available. `pickups_before_you` counts planned pickups before your delivery, including your own if still pending. `stops_before_you` counts earlier deliveries. A rider taking a second job can change these counts and the ETA without changing your order status. The simulator checks ETA as the route shortens with the same order version and stop counts. `eta_seconds` is the remaining duration. `eta_at` is UTC. Both become null at delivery or cancellation.
 
 The worker relays committed updates. Redis channels include the database number, so test pings and offers stay separate from application traffic. Viewers share batched assignment checks and refresh after a missed notification. Connected viewers receive missed status transitions in order. Recovered stages omit the old position and ETA. Location updates may be combined. Current estimates use the accepted pickup sequence and fresh position across order reads, support and tracking.
 

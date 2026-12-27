@@ -65,6 +65,7 @@ async def test_live_order_and_privacy(client, state, cohort, ready_order, ping):
 
                     snapshot = await read("snapshot")
                     assert snapshot["rider"]["id"] == rider["id"]
+                    assert snapshot["pickups_before_you"] == 1
                     await ping(rider, 28.63, 77.21)
                     moved = await read("location")
                     assert moved["rider"]["lat"] == 28.63
@@ -81,6 +82,7 @@ async def test_live_order_and_privacy(client, state, cohort, ready_order, ping):
                         await relay(state.db, state.redis, state.clock)
                         data = await read("status")
                         assert data["status"] == status
+                        assert data["pickups_before_you"] == 0
                     assert data["rider"] is None
                     assert (await read("end"))["status"] == "DELIVERED"
         finally:

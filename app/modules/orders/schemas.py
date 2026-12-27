@@ -92,6 +92,7 @@ class OrderView(Quote):
     payment_expires_at: datetime | None = None
     batched: bool = False
     stops_before_you: int = 0
+    pickups_before_you: int = 0
     prep_minutes: int
     version: int
     eta_seconds: int | None = None

@@ -56,17 +56,21 @@ def itinerary(
 
     seconds = float(settings.first_mile_seconds) if not start and pickups else 0.0
     metres = 0.0
+    pickup_before_drop = False
     for stop in stops:
         leg = distance_m(origin, stop.point)
         seconds += leg * settings.road_factor * 3.6 / settings.speed_kmph
         metres += leg
         stop.distance_m = ceil(metres)
-        if stop.kind == "drop" and pickups:
-            seconds += settings.handover_seconds
-        stop.eta_seconds = max(30, ceil(seconds))
+        # FIXED: A pickup later in the route cannot delay arrival at this stop.
+        arrival = seconds
         if stop.kind == "pickup":
+            pickup_before_drop = True
             seconds += settings.pickup_wait_seconds
-        elif not pickups:
+        else:
             seconds += settings.handover_seconds
+            if pickup_before_drop:
+                arrival = seconds
+        stop.eta_seconds = max(30, ceil(arrival))
         origin = stop.point
     return stops
