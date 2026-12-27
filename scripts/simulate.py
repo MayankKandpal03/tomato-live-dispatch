@@ -474,6 +474,7 @@ async def simulate(client, args, secret):
         "Incomplete delivery",
     )
     require(counts["streams_ended"] == min(args.orders, 20), "Tracking ended early")
+    return report
 
 
 async def main():

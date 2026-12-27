@@ -5,10 +5,13 @@ import secrets
 import subprocess
 from collections.abc import AsyncIterator
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
 import pytest
+
+from scripts.simulate import ORIGIN, simulate
 
 pytestmark = pytest.mark.release
 
@@ -51,6 +54,9 @@ class Release:
         status = await self.compose("exec", "-T", service, "cat", "/proc/1/status")
         return int(next(row for row in status.splitlines() if row.startswith("Uid:")).split()[2])
 
+    async def start(self, *services: str) -> None:
+        await self.compose("up", "-d", "--build", "--wait", "--wait-timeout", "60", *services)
+
     async def revision(self) -> str:
         return await self.compose("exec", "-T", "api", "alembic", "current")
 
@@ -82,15 +88,13 @@ async def release(tmp_path: Path) -> AsyncIterator[Release]:
     )
     stack = Release(override)
     try:
-        await stack.compose(
-            "up", "-d", "--build", "--wait", "--wait-timeout", "60", "api", "worker"
-        )
         yield stack
     finally:
         await stack.compose("down", "--volumes", "--rmi", "local")
 
 
 async def test_restart(release: Release) -> None:
+    await release.start("api", "worker")
     assert await release.uid("api") != 0
     rev = await release.revision()
     await release.restart("api")
@@ -118,3 +122,48 @@ async def test_restart(release: Release) -> None:
         assert (await client.get("/health")).status_code == 200
     await release.compose("start", "worker")
     assert await release.status("/ready") == 200
+
+
+# ADDED: Repeat the reported bursts through HTTP with an embedded queue consumer.
+async def test_dispatch_bursts(release: Release, monkeypatch, capsys) -> None:
+    release.env.update(
+        RUN_WORKER_IN_API="true",
+        DB_POOL_SIZE="10",
+        WORKER_CONCURRENCY="5",
+        EVAL_ENABLED="true",
+        DEMO_ENABLED="false",
+        ADMIN_EMAIL="grader@example.com",
+        ADMIN_PASSWORD=secrets.token_hex(24),
+    )
+    await release.start("api")
+    await release.compose(
+        "exec",
+        "-T",
+        "-e",
+        "ADMIN_EMAIL",
+        "-e",
+        "ADMIN_PASSWORD",
+        "api",
+        "python",
+        "-m",
+        "scripts.seed_admin",
+    )
+    monkeypatch.delenv("ADMIN_TOKEN", raising=False)
+    for name in ("ADMIN_EMAIL", "ADMIN_PASSWORD"):
+        monkeypatch.setenv(name, release.env[name])
+    address = await release.compose("port", "api", "8000")
+    async with httpx.AsyncClient(
+        base_url="http://" + address, trust_env=False, timeout=15
+    ) as client:
+        for i, (orders, riders) in enumerate(((1, 1), (6, 6), (20, 15))):
+            # Keep earlier riders out of range while their 60-second presence is fresh.
+            monkeypatch.setitem(ORIGIN, "lat", 26.0 + i)
+            args = SimpleNamespace(orders=orders, riders=riders, duration=1, seed=7, fast=True)
+            with capsys.disabled():
+                report = await simulate(client, args, release.env["WEBHOOK_SECRET"].encode())
+            assert report["offer_p95_s"] < 12 and report["expired"] == 0
+    # This fixture owns both volumes. Exercise the reset on completed deliveries, too.
+    command = ("exec", "-T", "api", "python", "-m", "scripts.evaluation")
+    assert "'orders': 27" in await release.compose(*command)
+    assert "'orders': 27" in await release.compose(*command, "--reset")
+    assert "'orders': 0" in await release.compose(*command)

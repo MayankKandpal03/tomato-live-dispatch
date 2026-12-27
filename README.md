@@ -487,6 +487,8 @@ Use `--fast` to accept promptly. Normal mode ignores about 10% of offers and att
 
 `--check-bonuses` requires successful controlled deliveries before the random workload starts. One rider must accept two orders before pickup, reject an early stop and complete both deliveries. A second rider 6.1 km away must receive a surge offer after demand increases. Eleven simultaneous support requests must produce ten successes and one rate limit. These extra orders are outside the workload totals.
 
+The [Docker release test](tests/integration/test_release.py) also exercises a single API process with the embedded worker, ten database connections and five concurrent dispatches. It sends one order, then bursts of six and 20 orders in separate areas with prompt acceptances. It checks assignment consistency, tracking, delivery and zero expirations. It flags a first-offer p95 of 12 seconds or more, using the earlier one-order delay as a regression threshold. It tests cleanup only on its own disposable volumes.
+
 ### Local results
 
 **Historical baseline.** These measurements predate the status-only evaluation path and faster retries. They describe earlier local runs. Both local runs used 100 moving riders with capacity two, signed payments, OTP delivery, batching, surge and rate limiting. Counts in the first four numeric columns use the first 120 seconds. Both runs completed 20 tracking streams and reported **zero assignment violations**.
