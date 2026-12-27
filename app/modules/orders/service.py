@@ -25,10 +25,12 @@ from app.modules.memberships import service as memberships
 from app.modules.orders import otp, repository
 from app.modules.orders.cancellation import policy
 from app.modules.orders.eta import eta
+from app.modules.orders.itinerary import Stop, itinerary
 from app.modules.orders.models import Order, PaymentStatus, Status
 from app.modules.orders.pricing import fee
 from app.modules.orders.schemas import (
     MAX_MONEY,
+    Item,
     OrderInput,
     OrderPage,
     OrderView,
@@ -39,7 +41,7 @@ from app.modules.orders.state_machine import authorize, visible
 from app.modules.payments.repository import refund_original
 from app.modules.restaurants import service as menu
 from app.modules.restaurants.repository import RADIUS
-from app.modules.riders.location_store import positions
+from app.modules.riders.location_store import fresh_point, positions
 from app.modules.riders.schemas import Position
 
 
@@ -50,7 +52,7 @@ def digest(data: OrderInput) -> str:
 
 async def quote(
     db: AsyncSession, actor: Actor, data: OrderInput, now: datetime, *, reserve: bool = False
-) -> tuple[Quote, Point, Point, int, User, str | None]:
+) -> tuple[Quote, Point, Point, int, User, str | None, list[Item]]:
     shop = await menu.restaurant(db, data.restaurant_id, actor)
     if not shop.is_open:
         raise AppError("RESTAURANT_CLOSED", 409, "Restaurant is closed")
@@ -61,17 +63,20 @@ async def quote(
     load = 0
     if user.sandbox_id == EVALUATION:
         drop = data.drop or drop
+        items = [i for i in data.items if isinstance(i, Item)]
+        if len(items) != len(data.items):
+            raise AppError("INVALID_BASKET", 422, "Evaluation items require a name and price")
     else:
         if (data.drop and data.drop != drop) or (data.address and data.address != user.address):
             raise AppError("ADDRESS_CHANGED", 422, "Use the registered delivery address")
-        load = await menu.basket(db, shop.id, data.items, now, reserve=reserve)
+        load, items = await menu.basket(db, shop.id, data.items, now, reserve=reserve)
     pickup = Point(lat=shop.lat, lng=shop.lng)
     metres = ceil(distance_m(pickup, drop))
     if metres > RADIUS:
         raise AppError("OUT_OF_RANGE", 422, "Delivery is limited to 18 km")
     term = await memberships.current(db, actor.id, now)
     delivery = fee(metres, term.plan == "PLUS")
-    subtotal = sum(item.quantity * item.price for item in data.items)
+    subtotal = sum(item.quantity * item.price for item in items)
     if subtotal + delivery > MAX_MONEY:
         raise AppError("VALIDATION_ERROR", 422, "Total is too large")
     bill = Quote(
@@ -84,7 +89,7 @@ async def quote(
         waived_amount=fee(metres, False) - delivery,
         pricing_version=memberships.PRICING_VERSION,
     )
-    return bill, pickup, drop, shop.avg_prep_minutes, user, shop.address
+    return bill, pickup, drop, shop.avg_prep_minutes, user, shop.address, items
 
 
 def view(
@@ -125,13 +130,23 @@ def view(
             )
         )
         point = sample.point if sample and not result.stale else None
-        if point and active:
-            result.remaining_m = ceil(
-                distance_m(point, result.drop)
-                if order.status == Status.PICKED_UP
-                else distance_m(point, result.pickup) + order.distance_m
-            )
-        result.eta_seconds = eta(result, now, settings, point, partner, first_pickup)
+        if partner and result.batched:
+            # FIXED: Show only this customer's stop, including distance via earlier stops.
+            stops = itinerary([order, partner], point, first_pickup, settings)
+            own = next(s for s in stops if s.order_id == order.id and s.kind == "drop")
+            result.eta_seconds = own.eta_seconds
+            result.remaining_m = own.distance_m if point else None
+        else:
+            if point and active:
+                result.remaining_m = ceil(
+                    distance_m(point, result.drop)
+                    if order.status == Status.PICKED_UP
+                    else distance_m(point, result.pickup) + order.distance_m
+                )
+            result.eta_seconds = eta(result, now, settings, point)
+        result.otp_ready = bool(
+            order.status == Status.PICKED_UP and sample and otp.nearby(sample, result.drop, now)
+        )
         if result.eta_seconds is not None:
             result.eta_at = now + timedelta(seconds=result.eta_seconds)
     return result
@@ -184,6 +199,20 @@ async def live_orders(state: State, rows: list[Order]) -> list[LiveOrder]:
     return result
 
 
+async def rider_route(state: State, uid: UUID) -> list[Stop]:
+    async def trip(session: AsyncSession) -> tuple[list[Order], UUID | None]:
+        rows = await repository.active_for(session, [uid])
+        paired = [o.id for o in rows if o.batched_with]
+        first = await repository.first_pickups(session, paired) if paired else {}
+        return sorted(rows, key=lambda o: o.id), next(iter(first.values()), None)
+
+    point = await fresh_point(state.redis, uid, state.clock, state.settings.rider_offline_seconds)
+    if point is None:
+        return []
+    rows, first = await state.db.transaction(trip)
+    return itinerary(rows, point, first, state.settings)
+
+
 async def current(state: State, order: Order) -> LiveOrder:
     return (await live_orders(state, [order]))[0]
 
@@ -199,7 +228,7 @@ async def create(
             return claim.response, True
         await auth.lock_customer(session, actor.id)
         now = clock.now()
-        bill, pickup, drop, prep, user, pickup_address = await quote(
+        bill, pickup, drop, prep, user, pickup_address, items = await quote(
             session, actor, data, now, reserve=True
         )
         if data.expected_total is not None and data.expected_total != bill.total:
@@ -219,7 +248,7 @@ async def create(
             pickup_address=pickup_address,
             sandbox_id=user.sandbox_id,
             prep_minutes=prep,
-            items=[item.model_dump(mode="json", exclude_none=True) for item in data.items],
+            items=[item.model_dump(mode="json", exclude_none=True) for item in items],
             created_at=now,
             updated_at=now,
             **bill.model_dump(),

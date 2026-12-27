@@ -180,7 +180,11 @@ async def test_weight_ready_dispatch_otp_and_release(client, market, state, ping
     pin = await code()
     assert len(pin) == 6
     assert (await client.get(path + "/otp", headers=actor)).status_code == 403
-    assert "otp" not in (await client.get(path, headers=actor)).json()
+    detail = (await client.get(path, headers=actor)).json()
+    assert "otp" not in detail and detail["otp_ready"]
+    stops = (await client.get(url + "/route", headers=actor)).json()
+    assert [stop["kind"] for stop in stops] == ["drop"]
+    assert stops[0]["address"] == detail["address"]
     assert (await stage("DELIVERED", otp=f"{(int(pin) + 1) % 1000000:06}")).status_code == 409
     assert (await stage("DELIVERED", otp=pin)).status_code == 200
     assert (await stage("DELIVERED", otp=pin)).status_code == 409
@@ -207,3 +211,49 @@ async def test_address_change_preserves_orders(client, market):
     order = await client.get("/api/orders/" + before.json()["id"], headers=bearer(customer))
     assert order.json()["address"] == "14 Market Road"
     assert order.json()["drop"] == {"lat": 12.5, "lng": 77.2}
+
+
+async def test_menu_edits_keep_stock_and_receipt(client, market):
+    kitchen, customer, dishes, path = market
+    dish = dishes[0]
+    owner = bearer(kitchen)
+    target = "/api/restaurants/menu/" + dish["id"]
+    assert (await client.delete(target, headers=bearer(customer))).status_code == 403
+    assert (await client.patch(target, json={"held": 4}, headers=owner)).status_code == 422
+    change = await client.patch(target, json={"price": 12300}, headers=owner)
+    assert change.json()["remaining"] == 1
+    body = {"restaurant_id": kitchen["id"], "items": [{"dish_id": dish["id"], "qty": 1}]}
+    preview = await client.post("/api/orders/quote", headers=bearer(customer), json=body)
+    shops = (await client.get("/api/restaurants?limit=100", headers=bearer(customer))).json()
+    shop = next(s for s in shops if s["id"] == kitchen["id"])
+    assert preview.json()["delivery_fee"] == shop["delivery_fee"] == 3000
+    created = await buy(client, customer, body, "short")
+    assert created.status_code == 201, created.text
+    assert created.json()["items"][0]["price"] == 12300
+    assert created.json()["items"][0]["name"] == dish["name"]
+    assert (await client.delete(target, headers=owner)).status_code == 409
+    assert (
+        await client.patch(target, json={"daily_quantity": 0}, headers=owner)
+    ).status_code == 409
+    assert (await client.patch(target, json={"price": 5}, headers=owner)).status_code == 200
+    assert (await buy(client, customer, body, "short")).json() == created.json()
+    changed = await client.delete("/api/restaurants/menu/" + dishes[1]["id"], headers=owner)
+    assert changed.status_code == 204
+    assert (await client.get(path, headers=bearer(customer))).status_code == 404
+
+
+async def test_unpaired_rider_route_is_private(client, cohort, ping, ready_order, assign):
+    rider, stranger, _ = cohort["riders"]
+    await ping(rider)
+    far = await ready_order(drop={"lat": 28.65, "lng": 77.2})
+    near = await ready_order(drop={"lat": 28.62, "lng": 77.2})
+    await assign(far, rider)
+    await assign(near, rider)
+    path = f"/api/riders/{rider['id']}/route"
+    assert (await client.get(path, headers=bearer(stranger))).status_code == 403
+    stops = (await client.get(path, headers=bearer(rider))).json()
+    assert [s["kind"] for s in stops] == ["pickup", "pickup", "drop", "drop"]
+    assert [s["order_id"] for s in stops[2:]] == [near["id"], far["id"]]
+    assert stops[-1]["distance_m"] > stops[-2]["distance_m"]
+    await client.post(f"/api/riders/{rider['id']}/offline", headers=bearer(rider))
+    assert (await client.get(path, headers=bearer(rider))).json() == []

@@ -9,6 +9,8 @@ from app.modules.dispatch import queue, repository
 from app.modules.dispatch.models import OfferStatus
 from app.modules.dispatch.schemas import OfferDetails, Pending, Response
 from app.modules.dispatch.service import respond
+from app.modules.orders.itinerary import Stop
+from app.modules.orders.service import rider_route
 from app.modules.riders import jobs, service
 from app.modules.riders.schemas import Ping
 
@@ -43,6 +45,15 @@ async def offline(id: UUID, actor: RiderUser, db: DB, request: Request) -> dict[
     state = request.app.state
     await jobs.go_offline(db, state.redis, state.clock, state.settings, id)
     return {"online": False}
+
+
+@router.get("/{id}/route", summary="Plan assigned stops")
+async def next_stops(id: UUID, actor: RiderUser, request: Request) -> list[Stop]:
+    """Only the assigned rider can see the stops. A fresh position is required.
+    Distance and ETA are cumulative. A confirmed batch keeps its agreed pickup and drop order.
+    """
+    service.check_rider(id, actor)
+    return await rider_route(request.app.state, id)
 
 
 # ADDED: Filter on both the JWT subject and the offer's owner.

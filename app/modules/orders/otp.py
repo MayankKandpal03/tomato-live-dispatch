@@ -16,6 +16,7 @@ from app.modules.auth.models import Role
 from app.modules.auth.schemas import Actor, Point
 from app.modules.orders.models import Order, Status
 from app.modules.riders.location_store import positions
+from app.modules.riders.schemas import Position
 
 TTL = 600
 
@@ -29,6 +30,10 @@ async def destinations(db: AsyncSession) -> dict[UUID, tuple[UUID, Point]]:
     return {uid: (rider, Point(lat=lat, lng=lng)) for uid, rider, lat, lng in rows if rider}
 
 
+def nearby(sample: Position, drop: Point, now: datetime) -> bool:
+    return sample.fresh(now, 30) and distance_m(sample.point, drop) <= 1000
+
+
 async def issue(redis: Redis, now: datetime, stops: dict[UUID, tuple[UUID, Point]]) -> None:
     samples = await positions(redis, {rider for rider, _ in stops.values()}, now, 30)
     if not samples:
@@ -36,7 +41,7 @@ async def issue(redis: Redis, now: datetime, stops: dict[UUID, tuple[UUID, Point
     async with redis.pipeline(transaction=False) as pipe:
         for uid, (rider, drop) in stops.items():
             pos = samples.get(rider)
-            if pos and pos.fresh(now, 30) and distance_m(pos.point, drop) <= 1000:
+            if pos and nearby(pos, drop, now):
                 pipe.set(f"delivery:{uid}", f"{secrets.randbelow(1000000):06}", ex=TTL, nx=True)
         await pipe.execute()
 

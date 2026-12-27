@@ -23,6 +23,27 @@ class RestaurantInfo(BaseModel):
     opens_at: str | None
     closes_at: str | None
     distance_m: int | None = None
+    delivery_fee: int | None = None
+
+
+class DishUpdate(RequestBody):
+    model_config = ConfigDict(extra="forbid")
+    name: Name | None = None
+    description: StoredText | None = None
+    daily_quantity: int | None = Field(None, ge=0, le=100000, strict=True)
+    portion_size: float | None = Field(None, gt=0, le=100000, strict=True)
+    unit: Literal["g", "kg", "ml", "l", "pieces"] | None = None
+    grams_per_piece: int | None = Field(None, gt=0, le=100000, strict=True)
+    price: int | None = Field(None, gt=0, le=100000000, strict=True)
+    available: bool | None = Field(None, strict=True)
+
+    @model_validator(mode="after")
+    def check_changes(self) -> Self:
+        if not self.model_fields_set or any(
+            getattr(self, key) is None for key in self.model_fields_set - {"grams_per_piece"}
+        ):
+            raise ValueError("Supply the fields to change")
+        return self
 
 
 class DishInput(RequestBody):

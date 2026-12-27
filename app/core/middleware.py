@@ -109,7 +109,7 @@ def install_http(app: FastAPI, settings: Settings) -> None:
     app.add_middleware(
         HTTPMiddleware,
         allow_origins=settings.cors_origins,
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
         allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID"],
         expose_headers=["Retry-After", "X-Request-ID", "X-RateLimit-Remaining"],
     )

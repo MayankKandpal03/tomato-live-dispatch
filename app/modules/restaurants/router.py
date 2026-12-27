@@ -5,7 +5,7 @@ from fastapi import APIRouter, Query, Request
 
 from app.modules.auth.deps import DB, CurrentUser, Customer
 from app.modules.restaurants import service
-from app.modules.restaurants.schemas import DishInput, DishView, RestaurantInfo
+from app.modules.restaurants.schemas import DishInput, DishUpdate, DishView, RestaurantInfo
 
 router = APIRouter(prefix="/api/restaurants", tags=["Restaurants"])
 
@@ -13,12 +13,15 @@ router = APIRouter(prefix="/api/restaurants", tags=["Restaurants"])
 @router.get("", summary="Discover nearby restaurants")
 async def restaurants(
     actor: Customer,
+    request: Request,
     db: DB,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
 ) -> list[RestaurantInfo]:
     """Live kitchens within 18 km of the registered home, nearest first. Hours are informational."""
-    return await db.transaction(lambda s: service.listing(s, actor, limit, offset))
+    return await db.transaction(
+        lambda s: service.listing(s, actor, limit, offset, request.app.state.clock.now())
+    )
 
 
 @router.get("/{restaurant_id}", summary="Read restaurant details")
@@ -51,3 +54,19 @@ async def edit_dish(
     return await db.transaction(
         lambda s: service.save(s, actor, data, request.app.state.clock.now(), dish_id)
     )
+
+
+@router.patch("/menu/{dish_id}", summary="Change selected menu fields")
+async def patch_dish(
+    dish_id: UUID, data: DishUpdate, request: Request, actor: CurrentUser, db: DB
+) -> DishView:
+    """A restaurant may change its own dish. Current holds and today's sales stay counted."""
+    return await db.transaction(
+        lambda s: service.save(s, actor, data, request.app.state.clock.now(), dish_id)
+    )
+
+
+@router.delete("/menu/{dish_id}", status_code=204, summary="Remove an unused dish")
+async def remove_dish(dish_id: UUID, request: Request, actor: CurrentUser, db: DB) -> None:
+    """Remove your own dish when it has no holds or sales today. Otherwise pause it."""
+    await db.transaction(lambda s: service.remove(s, actor, dish_id, request.app.state.clock.now()))

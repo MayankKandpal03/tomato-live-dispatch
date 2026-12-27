@@ -67,6 +67,7 @@ async def frames(state: State, order: Order, actor: Actor) -> AsyncGenerator[Fra
                 "stale": view.stale,
                 "offline": offline,
                 "remaining_m": view.remaining_m,
+                "otp_ready": view.otp_ready,
                 "eta_seconds": view.eta_seconds,
                 "eta_at": view.eta_at.isoformat() if view.eta_at else None,
             }
@@ -99,6 +100,7 @@ async def frames(state: State, order: Order, actor: Actor) -> AsyncGenerator[Fra
                             "status": stage.type,
                             "rider": None,
                             "remaining_m": None,
+                            "otp_ready": False,
                             "eta_seconds": None,
                             "eta_at": None,
                             "batched": False,
@@ -112,7 +114,14 @@ async def frames(state: State, order: Order, actor: Actor) -> AsyncGenerator[Fra
                 yield "status", data
             elif any(
                 previous[key] != data[key]
-                for key in ("rider", "stale", "offline", "eta_seconds", "stops_before_you")
+                for key in (
+                    "rider",
+                    "stale",
+                    "offline",
+                    "eta_seconds",
+                    "stops_before_you",
+                    "otp_ready",
+                )
             ):
                 yield "location", data
             if terminal:

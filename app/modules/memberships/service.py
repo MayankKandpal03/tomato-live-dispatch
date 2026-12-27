@@ -12,6 +12,7 @@ from app.modules.auth.service import lock_customer
 from app.modules.memberships import repository
 
 PLUS_PRICE = 9900
+DAYS = 30
 BASE_FEE = 3000
 EXTRA_KM_FEE = 1000
 INCLUDED_METRES = 5000
@@ -20,6 +21,7 @@ PRICING_VERSION = 1
 
 class Term(BaseModel):
     price: int = PLUS_PRICE
+    days: int = DAYS
     charged: int = 0
     plan: str = "STANDARD"
     starts_at: datetime | None = None
@@ -43,7 +45,7 @@ async def current(db: AsyncSession, uid: UUID, now: datetime) -> Term:
 
 
 async def grant(db: AsyncSession, ids: list[UUID], start: datetime) -> datetime:
-    end = start + timedelta(days=30)
+    end = start + timedelta(days=DAYS)
     await repository.grant(db, ids, start, end)
     return end
 

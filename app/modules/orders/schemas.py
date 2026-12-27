@@ -13,12 +13,22 @@ MAX_MONEY = 2**63 - 1
 Amount = Annotated[int, Field(ge=0, le=MAX_MONEY, strict=True)]
 
 
+Quantity = Annotated[
+    int, Field(ge=1, le=99, strict=True, validation_alias=AliasChoices("quantity", "qty"))
+]
+
+
+class Selection(RequestBody):
+    # A mistyped price must not silently fall back to an ID-only order.
+    model_config = ConfigDict(extra="forbid")
+    dish_id: UUID
+    quantity: Quantity
+
+
 class Item(RequestBody):
     dish_id: UUID | None = None
     name: Name
-    quantity: int = Field(
-        ge=1, le=99, strict=True, validation_alias=AliasChoices("quantity", "qty")
-    )
+    quantity: Quantity
     price: Amount = Field(validation_alias=AliasChoices("price", "unit_price"))
 
 
@@ -43,7 +53,7 @@ class OrderInput(RequestBody):
     )
 
     restaurant_id: UUID
-    items: list[Item] = Field(min_length=1, max_length=50)
+    items: list[Item | Selection] = Field(min_length=1, max_length=50)
     drop: Point | None = Field(
         None, validation_alias=AliasChoices("drop", "drop_location", "delivery_location")
     )
@@ -78,6 +88,7 @@ class OrderView(Quote):
     address: str | None = None
     pickup_address: str | None = None
     remaining_m: int | None = None
+    otp_ready: bool = False
     payment_expires_at: datetime | None = None
     batched: bool = False
     stops_before_you: int = 0

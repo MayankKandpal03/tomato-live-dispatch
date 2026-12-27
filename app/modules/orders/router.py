@@ -26,7 +26,8 @@ router = APIRouter(prefix="/api/orders", tags=["Orders"])
 @router.post("/quote", summary="Calculate an order total")
 async def quote(data: OrderInput, request: Request, actor: Customer, db: DB) -> Quote:
     """
-    Choose a nearby kitchen. Supply dish_id, name, quantity and displayed price in paise per dish.
+    Send dish_id and quantity. Include both name and price in paise to detect menu changes.
+    Evaluation actors send name, price and quantity.
     The server validates the basket and uses your saved home.
     Replace the sample restaurant ID with one from the restaurant list. Quoting creates no
     order.
