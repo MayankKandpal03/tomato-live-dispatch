@@ -71,11 +71,17 @@ type Message = tuple[bytes, dict[bytes, bytes]]
 
 
 async def window(
-    db: Database, redis: Redis, clock: Clock, settings: Settings, messages: list[Message]
-) -> dict[UUID, routing.Proposal]:
+    db: Database,
+    redis: Redis,
+    clock: Clock,
+    settings: Settings,
+    messages: list[Message],
+) -> tuple[dict[UUID, Order], dict[UUID, routing.Proposal]]:
     ready: dict[UUID, Order] = {}
 
     async def inspect(rows: list[Message]) -> None:
+        if not rows:
+            return
         ids = [UUID(fields[b"order_id"].decode()) for _, fields in rows]
         snapshots = await db.transaction(partial(orders.by_ids, ids=ids))
         for uid, (_, fields) in zip(ids, rows, strict=True):
@@ -88,15 +94,14 @@ async def window(
                 ready[uid] = order
 
     await inspect(messages)
-    # FIXED: Reuse the pressure check when dispatch can start immediately.
-    levels: dict[UUID, routing.Proposal] = {}
-    for order in ready.values():
-        level = await routing.zone(db, redis, order, clock.now(), settings)
-        if level == "surge":
-            break
-        levels[order.id] = (None, level)
-    else:
-        return levels
+    if not settings.surge_enabled or not ready:
+        return ready, {}
+    # FIXED: A slow zone query must not serialize the rest of this bounded batch.
+    levels = await asyncio.gather(
+        *(routing.zone(db, redis, order, clock.now(), settings) for order in ready.values())
+    )
+    if "surge" not in levels:
+        return ready, {uid: (None, level) for uid, level in zip(ready, levels, strict=True)}
     deadline = asyncio.get_running_loop().time() + settings.surge_window_seconds
     start = len(messages)
     while len(messages) < settings.worker_concurrency:
@@ -116,17 +121,18 @@ async def window(
     priority = await routing.match_window(db, redis, settings, clock.now(), list(ready.values()))
     rank = {uid: i for i, uid in enumerate(priority)}
     messages.sort(key=lambda row: rank.get(UUID(row[1][b"order_id"].decode()), len(rank)))
-    return priority
+    return ready, priority
 
 
 async def consume(db: Database, redis: Redis, clock: Clock, settings: Settings) -> bool:
     proposals: dict[UUID, routing.Proposal] = {}
+    ready: dict[UUID, Order] | None = None
 
     async def process(message: bytes, fields: dict[bytes, bytes]) -> bool:
         try:
             uid = UUID(fields[b"order_id"].decode())
             await dispatch(
-                db, redis, clock, settings, uid, int(fields[b"round_no"]), proposals.get(uid)
+                db, redis, clock, settings, uid, int(fields[b"round_no"]), proposals.get(uid), ready
             )
         except Exception as exc:
             logger.error("dispatch_failed", error=type(exc).__name__)
@@ -153,12 +159,11 @@ async def consume(db: Database, redis: Redis, clock: Clock, settings: Settings) 
                 # The retry delay is longer than the heartbeat TTL.
                 return not await redis.xpending_range(STREAM, GROUP, "-", "+", 1)
             messages = rows[0][1]
-        if settings.surge_enabled:
-            try:
-                proposals = await window(db, redis, clock, settings, messages)
-            except (ValueError, KeyError, TypeError):
-                # Malformed rows must still reach the dead-letter handler.
-                pass
+        try:
+            ready, proposals = await window(db, redis, clock, settings, messages)
+        except Exception as exc:
+            # Keep per-message retries and dead lettering if the shared lookup fails.
+            logger.warning("dispatch_batch_fallback", error=type(exc).__name__)
         # Only greedy matches need to commit in priority order.
         if any(candidate is not None for candidate, _ in proposals.values()):
             outcomes = [await process(message, fields) for message, fields in messages]

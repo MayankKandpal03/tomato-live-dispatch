@@ -1,4 +1,5 @@
 # ADDED: Surge changes the search radius. Batch preferences never change capacity.
+import asyncio
 import json
 from collections import Counter
 from datetime import datetime
@@ -169,15 +170,20 @@ async def match_window(
     db: Database, redis: Redis, settings: Settings, now: datetime, orders: list[Order]
 ) -> dict[UUID, Proposal]:
     pairs = []
-    for order in orders:
+    levels: dict[UUID, str] = {}
+
+    async def candidates(order: Order) -> None:
         start = order.ready_at or order.paid_at
         if not start:
-            continue
+            return
         level = await zone(db, redis, order, now, settings)
+        levels[order.id] = level
         radius = settings.dispatch_radius_km * 1000
         if level == "surge":
             radius = max(radius, 8000)
         hits = await nearby(redis, pickup(order), radius, 5000, now, settings.rider_offline_seconds)
+        if not hits:
+            return
         loads = await db.transaction(
             partial(
                 repository.eligible,
@@ -193,11 +199,16 @@ async def match_window(
             if h.rider_id in loads:
                 load, slots = loads[h.rider_id]
                 pairs.append((band, h.metres, load, h.rider_id, order.id, slots, (h, level)))
+
+    # FIXED: Parallelize reads inside the worker limit. Greedy commits stay ordered.
+    await asyncio.gather(*(candidates(order) for order in orders))
     used: Counter[UUID] = Counter()
     selected: dict[UUID, Proposal] = {}
     for _, _, _, rider, uid, slots, proposal in sorted(pairs):
         if uid not in selected and used[rider] < slots:
             selected[uid] = proposal
             used[rider] += 1
-    # Commit proposals in greedy order. The matcher rechecks actual slots after every write.
+    for order in orders:
+        if order.id in levels:
+            selected.setdefault(order.id, (None, levels[order.id]))
     return selected

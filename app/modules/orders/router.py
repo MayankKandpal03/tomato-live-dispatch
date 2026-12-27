@@ -59,7 +59,6 @@ async def create(
     response: Response,
     data: OrderInput,
     actor: Customer,
-    db: DB,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
 ) -> dict[str, Any]:
     """
@@ -71,9 +70,7 @@ async def create(
     """
     state = request.app.state
     await limit(request, "orders", actor.id)
-    body, replay = await service.create(
-        db, actor, data, require_key(idempotency_key), state.clock, state.settings
-    )
+    body, replay = await service.create(state, actor, data, require_key(idempotency_key))
     if replay:
         response.headers["Idempotent-Replayed"] = "true"
     return body

@@ -73,6 +73,13 @@ async def earlier_drops(db: AsyncSession, ids: list[UUID]) -> set[UUID]:
     return set(rows)
 
 
+# ADDED: Both reads use a single checkout and transaction.
+async def evidence(
+    db: AsyncSession, ids: list[UUID]
+) -> tuple[dict[UUID, tuple[int, float]], set[UUID]]:
+    return await outcomes(db, ids), await earlier_drops(db, ids)
+
+
 async def save(db: AsyncSession, rows: list[DelayReport]) -> None:
     for row in rows:
         stmt = insert(DelayReport).values(

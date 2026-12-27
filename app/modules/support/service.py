@@ -139,13 +139,14 @@ async def ask(state: State, actor: Actor, data: Question) -> Answer:
     if not ids and not data.order_id:
         return Answer(answer=MESSAGES["EMPTY"][language])
     uid = data.order_id or ids[0]
-    await state.db.transaction(lambda s: orders.find(s, uid, actor))
+    # FIXED: Reuse the authorized read. The post-tool check still catches a stale version.
+    current = await state.db.transaction(lambda s: orders.find(s, uid, actor))
     chosen = await state.llm.select(state.db, "explain delay" if delay else "track order", locale)
     names = chosen + ["get_order", "get_rider_eta"]
     if delay:
         names += ["get_timeline", "get_delay_analysis"]
     for _ in range(2):
-        order = await state.db.transaction(lambda s: orders.find(s, uid, actor))
+        order = current
         result = await Tools(state, order).run(names)
         current = await state.db.transaction(lambda s: orders.find(s, uid, actor))
         if current.version == order.version:

@@ -1,4 +1,5 @@
 # ADDED: Quote and creation resolve the same restaurant, destination and entitlement.
+import asyncio
 import hashlib
 import json
 from datetime import datetime, timedelta
@@ -19,7 +20,7 @@ from app.core.geo import distance_m
 from app.modules.auth import service as auth
 from app.modules.auth.models import EVALUATION, User
 from app.modules.auth.schemas import Actor, Point
-from app.modules.dispatch.repository import lock_pair
+from app.modules.dispatch.repository import RECOVERY_DELAY, lock_pair
 from app.modules.dispatch.service import release_for_terminal
 from app.modules.memberships import service as memberships
 from app.modules.orders import otp, repository
@@ -51,14 +52,15 @@ def digest(data: OrderInput) -> str:
 
 
 async def quote(
-    db: AsyncSession, actor: Actor, data: OrderInput, now: datetime, *, reserve: bool = False
+    db: AsyncSession, actor: Actor, data: OrderInput, now: datetime, *, locked: User | None = None
 ) -> tuple[Quote, Point, Point, int, User, str | None, list[Item]]:
+    # FIXED: Keep the locked customer in the identity map throughout checkout.
+    user = locked or await db.get(User, actor.id)
+    if not user:
+        raise AppError("FORBIDDEN", 403, "Invalid customer")
     shop = await menu.restaurant(db, data.restaurant_id, actor)
     if not shop.is_open:
         raise AppError("RESTAURANT_CLOSED", 409, "Restaurant is closed")
-    user = await db.get(User, actor.id)
-    if not user:
-        raise AppError("FORBIDDEN", 403, "Invalid customer")
     drop = menu.home(user)
     load = 0
     if user.sandbox_id == EVALUATION:
@@ -69,7 +71,7 @@ async def quote(
     else:
         if (data.drop and data.drop != drop) or (data.address and data.address != user.address):
             raise AppError("ADDRESS_CHANGED", 422, "Use the registered delivery address")
-        load, items = await menu.basket(db, shop.id, data.items, now, reserve=reserve)
+        load, items = await menu.basket(db, shop.id, data.items, now, reserve=locked is not None)
     pickup = Point(lat=shop.lat, lng=shop.lng)
     metres = ceil(distance_m(pickup, drop))
     if metres > RADIUS:
@@ -234,18 +236,28 @@ async def current(state: State, order: Order) -> LiveOrder:
 
 
 async def create(
-    db: Database, actor: Actor, data: OrderInput, key: str, clock: Clock, settings: Settings
+    state: State, actor: Actor, data: OrderInput, key: str
 ) -> tuple[dict[str, Any], bool]:
+    db: Database = state.db
+    clock: Clock = state.clock
+    settings: Settings = state.settings
     request_hash = digest(data)
+    # FIXED: A burst of identical retries should occupy one pool slot. PostgreSQL still
+    # arbitrates requests with different bodies, later retries and other API processes.
+    identity = (actor.id, key, request_hash)
+    pending = state.checkouts
+    if identity in pending:
+        receipt, _ = await asyncio.shield(pending[identity])
+        return receipt, True
 
     async def work(session: AsyncSession) -> tuple[dict[str, Any], bool]:
         claim = await repository.claim(session, actor.id, key, request_hash, clock.now())
         if claim.response is not None:
             return claim.response, True
-        await auth.lock_customer(session, actor.id)
+        user = await auth.lock_customer(session, actor.id)
         now = clock.now()
-        bill, pickup, drop, prep, user, pickup_address, items = await quote(
-            session, actor, data, now, reserve=True
+        bill, pickup, drop, prep, _, pickup_address, items = await quote(
+            session, actor, data, now, locked=user
         )
         if data.expected_total is not None and data.expected_total != bill.total:
             raise AppError("PRICE_CHANGED", 409, "Request a new quote")
@@ -275,7 +287,10 @@ async def create(
         claim.response = view(order, now, settings, receipt=True).model_dump(mode="json")
         return claim.response, False
 
-    return await db.transaction(work)
+    task = asyncio.create_task(db.transaction(work))
+    pending[identity] = task
+    task.add_done_callback(lambda _: pending.pop(identity))
+    return await asyncio.shield(task)
 
 
 async def find(
@@ -363,7 +378,8 @@ async def change(
             await refund_original(db, order.id)
         order.next_dispatch_at = None
     if target == Status.READY and not order.rider_id:
-        order.next_dispatch_at = now
+        # FIXED: The API enqueues immediately after commit. This is the recovery deadline.
+        order.next_dispatch_at = now + RECOVERY_DELAY
     setattr(order, target.value.lower() + "_at", now)
     order.status = target
     order.updated_at = now

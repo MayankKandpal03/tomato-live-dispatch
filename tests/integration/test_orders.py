@@ -99,6 +99,35 @@ async def test_create_race_and_status(client, cohort):
     ).status_code == 201
 
 
+# ADDED: Race on PostgreSQL even when API processes do not share an in-flight task.
+async def test_expired_receipt_renewed_once(state, cohort, clock):
+    from starlette.datastructures import State
+
+    from app.core.security import decode
+    from app.modules.orders.schemas import OrderInput
+    from app.modules.orders.service import create
+
+    actor = decode(state.settings, cohort["customers"][0]["token"])
+    data = OrderInput.model_validate(
+        {
+            "restaurant_id": cohort["restaurants"][0]["id"],
+            "items": [{"name": "Roll", "quantity": 1, "price": 100}],
+        }
+    )
+    first, replay = await create(state, actor, data, "renew")
+    assert not replay
+    clock.advance(48 * 60 * 60)
+
+    async def checkout():
+        other = State(dict(db=state.db, clock=clock, settings=state.settings, checkouts={}))
+        return await create(other, actor, data, "renew")
+
+    results = await asyncio.gather(*(checkout() for _ in range(8)))
+    assert len({receipt["id"] for receipt, _ in results}) == 1
+    assert results[0][0]["id"] != first["id"]
+    assert sum(replay for _, replay in results) == 7
+
+
 async def test_plus_activation_and_expiry(client, clock):
     data = {
         "name": "User",

@@ -18,22 +18,23 @@ async def claim(db: AsyncSession, uid: UUID, key: str, digest: str, now: datetim
     stmt = insert(OrderKey).values(
         user_id=uid, key=key, request_hash=digest, expires_at=now + timedelta(hours=48)
     )
-    # The unique index serializes first use and reuse after expiry.
-    stmt = stmt.on_conflict_do_update(
-        index_elements=["user_id", "key"],
-        where=OrderKey.expires_at <= now,
-        set_=dict(
-            request_hash=digest, expires_at=stmt.excluded.expires_at, order_id=None, response=None
-        ),
-    )
+    # FIXED: Simultaneous replays wait for the creator, then read the receipt in parallel.
+    stmt = stmt.on_conflict_do_nothing(index_elements=["user_id", "key"])
     try:
         row = await db.scalar(stmt.returning(OrderKey))
+        if row is None:
+            row = await db.get(OrderKey, (uid, key))
+        if row and row.expires_at <= now:
+            # Another request may have renewed the key while we waited.
+            row = await db.get(OrderKey, (uid, key), with_for_update=True, populate_existing=True)
+            if row and row.expires_at <= now:
+                row.request_hash = digest
+                row.expires_at = now + timedelta(hours=48)
+                row.order_id = row.response = None
     except DBAPIError as exc:
         if getattr(exc.orig, "sqlstate", None) == "55P03":
             raise AppError("IDEMPOTENCY_IN_PROGRESS", 409, "Try again shortly") from exc
         raise
-    if row is None:
-        row = await db.get(OrderKey, (uid, key))
     if row is None:
         raise AppError("IDEMPOTENCY_IN_PROGRESS", 409, "Try again shortly")
     if row.request_hash != digest:

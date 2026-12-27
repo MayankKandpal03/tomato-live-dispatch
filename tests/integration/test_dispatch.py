@@ -254,8 +254,11 @@ async def test_free_rider_ends_backoff(
         first = await ready_order()
         accept = await assign(first, rider, accept=reason == "delivered")
     waiting = await ready_order()
-    for attempt in range(4):
+    # ADDED: Even a five-minute retry can be brought forward by real supply.
+    for attempt in range(9):
         await dispatch(state.db, state.redis, clock, state.settings, UUID(waiting["id"]), attempt)
+    row = await state.db.transaction(lambda s: get(s, UUID(waiting["id"])))
+    assert (row.next_dispatch_at - clock.now()).total_seconds() == 300
     await settle()
     # A rider without a free slot, or no rider at all, must leave the backoff alone.
     assert not await due(waiting)

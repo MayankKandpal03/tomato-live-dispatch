@@ -19,8 +19,7 @@ async def scan(db: Database, redis: Redis, settings: Settings, now: datetime) ->
     cursor: UUID | None = None
     while page := await db.transaction(partial(repository.late_page, now=now, after=cursor)):
         ids = [order.id for order in page]
-        outcomes = await db.transaction(partial(repository.outcomes, ids=ids))
-        delivered = await db.transaction(partial(repository.earlier_drops, ids=ids))
+        outcomes, delivered = await db.transaction(partial(repository.evidence, ids=ids))
         seen = await redis.zmscore(SEEN, [str(o.rider_id) for o in page])
         rows = []
         for order, score in zip(page, seen, strict=True):

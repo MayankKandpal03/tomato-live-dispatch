@@ -11,6 +11,14 @@ MIN_DISHES = 5
 RADIUS = 18000
 
 
+# ADDED: Checkout needs the owner's sandbox and address on every menu lookup.
+async def with_owner(db: AsyncSession, uid: UUID) -> tuple[Restaurant, User] | None:
+    row = (
+        await db.execute(select(Restaurant, User).join(User).where(Restaurant.id == uid))
+    ).one_or_none()
+    return (row[0], row[1]) if row else None
+
+
 async def listing(
     db: AsyncSession, home: Point, sandbox_id: UUID | None, limit: int, offset: int
 ) -> list[tuple[Restaurant, str | None, float]]:

@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.core.geo import distance_m
-from app.modules.auth.models import EVALUATION, Restaurant, Role, User
+from app.modules.auth.models import EVALUATION, Role, User
 from app.modules.auth.schemas import Actor, Point
 from app.modules.memberships.service import current
 from app.modules.orders.pricing import fee
@@ -54,10 +54,10 @@ async def listing(
 
 
 async def restaurant(db: AsyncSession, uid: UUID, actor: Actor) -> RestaurantInfo:
-    shop = await db.get(Restaurant, uid)
-    owner = await db.get(User, uid)
-    if not shop or not owner:
+    pair = await repository.with_owner(db, uid)
+    if not pair:
         raise AppError("NOT_FOUND", 404, "Restaurant not found")
+    shop, owner = pair
     info = RestaurantInfo.model_validate(shop)
     info.address = owner.address
     info.is_open = shop.is_open and (

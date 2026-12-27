@@ -6,3 +6,4 @@
 !app/**/*.py
 !migrations/**/*.py
 !scripts/seed_admin.py
+!scripts/evaluation.py

@@ -33,9 +33,8 @@ class Tools:
 
     async def get_delay_analysis(self) -> None:
         order = self.order
-        offers = await self.state.db.transaction(lambda s: repository.outcomes(s, [order.id]))
-        detour = bool(
-            await self.state.db.transaction(lambda s: repository.earlier_drops(s, [order.id]))
+        offers, delivered = await self.state.db.transaction(
+            lambda s: repository.evidence(s, [order.id])
         )
         failed, metres = offers.get(order.id, (0, 0))
         evidence = classify(
@@ -45,7 +44,7 @@ class Tools:
             failed,
             metres,
             self.offline,
-            detour,
+            order.id in delivered,
             "NO_RIDER_AVAILABLE" in self.history,
         )
         if evidence:

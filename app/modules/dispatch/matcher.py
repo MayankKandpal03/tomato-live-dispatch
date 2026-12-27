@@ -13,6 +13,7 @@ from app.modules.dispatch import repository, routing
 from app.modules.dispatch.models import Offer, OfferStatus
 from app.modules.dispatch.service import available
 from app.modules.orders import repository as orders
+from app.modules.orders.models import Order
 from app.modules.riders.location_store import fresh_point
 from app.modules.riders.schemas import Nearby
 
@@ -25,8 +26,14 @@ async def dispatch(
     uid: UUID,
     attempt: int,
     proposal: routing.Proposal | None = None,
+    snapshots: dict[UUID, Order] | None = None,
 ) -> None:
-    snapshot = await db.transaction(lambda s: orders.get(s, uid))
+    # FIXED: Share the batch read. The reservation still reloads under the order lock.
+    snapshot = (
+        snapshots.get(uid)
+        if snapshots is not None
+        else await db.transaction(lambda s: orders.get(s, uid))
+    )
     if not snapshot or not available(snapshot) or snapshot.dispatch_attempts != attempt:
         return
 
@@ -50,7 +57,8 @@ async def dispatch(
         if await repository.pending(session, uid):
             return True
         if hit is None:
-            delay = min(2 ** min(attempt + 1, 4), 15)
+            # FIXED: Quiet abandoned orders. A nearby free rider still wakes them early.
+            delay = min(2 ** min(attempt + 1, 9), 300)
             order.next_dispatch_at = clock.now() + timedelta(seconds=delay)
             order.dispatch_attempts += 1
             if not await orders.shortage(session, uid):

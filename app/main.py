@@ -37,6 +37,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         async with redis_client(settings) as redis:
             app.state.db = db
+            # ADDED: Identical checkouts share work only while the database write is in flight.
+            app.state.checkouts = {}
             app.state.redis = redis
             app.state.hub = Hub(db, redis, app.state.notify)
             listener = asyncio.create_task(app.state.hub.listen())

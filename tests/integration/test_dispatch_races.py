@@ -37,13 +37,24 @@ async def test_lost_wakeup_and_interrupted_reservation(
 ):
     monkeypatch.setattr(queue, "STREAM", "test:" + str(uuid4()))
     uid = UUID((await ready_order())["id"])
+    # ADDED: Recovery must leave the just-enqueued round alone before its lease expires.
+    await queue.reconcile(state.db, state.redis, clock)
+    assert (
+        sum(
+            data[b"order_id"].decode() == str(uid)
+            for _, data in await state.redis.xrange(queue.STREAM)
+        )
+        == 1
+    )
     await state.redis.delete(queue.STREAM)
+    clock.advance(5)
     while True:
         await queue.reconcile(state.db, state.redis, clock)
         rows = await state.redis.xrange(queue.STREAM)
         if any(data[b"order_id"].decode() == str(uid) for _, data in rows):
             break
         assert rows
+        clock.advance(5)
         await state.redis.delete(queue.STREAM)
     await state.redis.delete(queue.STREAM)
     rider = cohort["riders"][0]

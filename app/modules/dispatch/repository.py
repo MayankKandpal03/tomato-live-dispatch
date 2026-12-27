@@ -12,6 +12,9 @@ from app.modules.dispatch.models import Offer, OfferStatus
 from app.modules.dispatch.schemas import OfferDetails, OfferView, Pending
 from app.modules.orders.models import Order, OrderEvent, PaymentStatus, Status
 
+# ADDED: Allow the immediate stream message to run before recovering a lost wake-up.
+RECOVERY_DELAY = timedelta(seconds=5)
+
 
 async def wall_time(db: AsyncSession) -> datetime:
     now: datetime = (await db.execute(select(func.clock_timestamp()))).scalar_one()
@@ -27,8 +30,8 @@ async def pending(db: AsyncSession, uid: UUID) -> Offer | None:
 
 
 async def listing(db: AsyncSession, rider: UUID) -> Pending:
-    rows = await db.scalars(
-        select(Offer)
+    rows = await db.execute(
+        select(Offer.id, Offer.order_id)
         .where(
             Offer.rider_id == rider,
             Offer.status == OfferStatus.PENDING,
@@ -125,13 +128,13 @@ async def claim(db: AsyncSession, now: datetime) -> list[tuple[UUID, int]]:
             Order.next_dispatch_at <= now,
             ~exists,
         )
-        .order_by(Order.next_dispatch_at, Order.paid_at, Order.id)
+        .order_by(Order.dispatch_attempts > 0, Order.next_dispatch_at, Order.id)
         .limit(200)
         .with_for_update(skip_locked=True)
     )
     tasks = []
     for order in orders:
-        order.next_dispatch_at = now + timedelta(seconds=5)
+        order.next_dispatch_at = now + RECOVERY_DELAY
         tasks.append((order.id, order.dispatch_attempts))
     return tasks
 
@@ -246,6 +249,8 @@ async def pressure(
     waiting = sum(
         n for lat, lng, n in rows if distance_m(origin, Point(lat=lat, lng=lng)) <= radius
     )
+    if not riders:
+        return waiting, 0
     slots = await db.scalar(
         select(func.sum(Rider.capacity - load)).where(
             Rider.id.in_(riders), Rider.is_active, Rider.sandbox_id == sandbox_id

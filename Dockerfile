@@ -12,7 +12,7 @@ COPY --from=dependencies /app/.venv .venv
 COPY alembic.ini ./
 COPY app app
 COPY migrations migrations
-COPY scripts/seed_admin.py scripts/seed_admin.py
+COPY scripts/seed_admin.py scripts/evaluation.py scripts/
 USER 10001:10001
 EXPOSE 8000
 HEALTHCHECK --interval=10s --start-period=5s --timeout=7s \
