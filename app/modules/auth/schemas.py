@@ -103,9 +103,13 @@ REGISTRATION_HINTS = {
 
 def profile_error(fields: list[str], message: str | None = None) -> PydanticCustomError:
     fields = list(dict.fromkeys(fields))
-    hints = [REGISTRATION_HINTS.get(key, f"Check the {key.replace('_', ' ')}.") for key in fields]
+    if not message:
+        hints = [
+            REGISTRATION_HINTS.get(key, f"Check the {key.replace('_', ' ')}.") for key in fields
+        ]
+        message = " ".join(dict.fromkeys(hints))
     return PydanticCustomError(
-        "profile_fields", message or " ".join(dict.fromkeys(hints)), {"fields": fields}
+        "profile_fields", "{message}", {"fields": fields, "message": message}
     )
 
 
