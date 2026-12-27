@@ -1,10 +1,12 @@
 # ADDED: Coordinates use Redis GEO's supported range.
+import re
 from datetime import datetime
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     EmailStr,
     Field,
@@ -27,8 +29,28 @@ class Point(RequestBody):
     lng: Longitude
 
 
+# ADDED: Keep one printable snapshot for checkout, even for a structured postal address.
+class PostalAddress(RequestBody):
+    line1: Name
+    area: Name
+    landmark: Name | None = None
+    city: Name
+    state: Name
+    pincode: str = Field(pattern=r"^[1-9][0-9]{5}$")
+
+
+def postal_text(value: object) -> object:
+    if not isinstance(value, dict):
+        return value
+    place = PostalAddress.model_validate(value)
+    parts = [place.line1, place.area, place.landmark, place.city, f"{place.state} {place.pincode}"]
+    return ", ".join(part for part in parts if part)
+
+
 Address = Annotated[
-    StoredText, StringConstraints(strip_whitespace=True, min_length=6, max_length=500)
+    StoredText,
+    StringConstraints(strip_whitespace=True, min_length=6, max_length=500),
+    BeforeValidator(postal_text),
 ]
 
 
@@ -54,7 +76,70 @@ class Login(RequestBody):
         return value.lower()
 
 
-class Register(Login):
+class ProfileFields(RequestBody):
+    age: int | None = Field(None, ge=1, le=120, strict=True)
+    address: Address | None = None
+    vehicle: Name | None = None
+    max_load_g: int | None = Field(None, gt=0, le=1000000, strict=True)
+    owner_name: Name | None = None
+    description: (
+        Annotated[
+            StoredText, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+        ]
+        | None
+    ) = None
+    cuisine: Name | None = None
+    opens_at: str | None = Field(None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    closes_at: str | None = Field(None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    lat: Latitude | None = None
+    lng: Longitude | None = None
+    avg_prep_minutes: int | None = Field(default=None, gt=0, le=2**31 - 1, strict=True)
+    capacity: Capacity | None = None
+
+    @field_validator("phone", mode="before", check_fields=False)
+    @classmethod
+    def normalize_phone(cls, value: object) -> object:
+        return re.sub(r"[\s()\-]", "", value) if isinstance(value, str) else value
+
+    @model_validator(mode="before")
+    @classmethod
+    def vehicle_fields(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        values = data.copy()
+        if "max_load_kg" in values:
+            kg = values.pop("max_load_kg")
+            if "max_load_g" in values or type(kg) not in (int, float) or not 0 < kg <= 1000:
+                raise ValueError("Use one valid weight limit")
+            values["max_load_g"] = round(kg * 1000)
+        if "vehicle_type" in values or "vehicle_number" in values:
+            kind = values.pop("vehicle_type", None)
+            number = values.pop("vehicle_number", None)
+            if "vehicle" in values or not all(
+                isinstance(v, str) and v.strip() for v in (kind, number)
+            ):
+                raise ValueError("Supply a vehicle or its type and number")
+            values["vehicle"] = f"{kind} {number}"
+        return values
+
+
+class ProfileUpdate(ProfileFields):
+    model_config = ConfigDict(extra="forbid")
+    name: Name | None = None
+    phone: str | None = Field(None, pattern=r"^\+?[0-9]{7,15}$")
+
+    @model_validator(mode="after")
+    def check_update(self) -> Self:
+        if not self.model_fields_set or any(
+            getattr(self, key) is None for key in self.model_fields_set
+        ):
+            raise ValueError("Supply fields to update")
+        if (self.lat is None) != (self.lng is None):
+            raise ValueError("Supply both coordinates")
+        return self
+
+
+class Register(ProfileFields, Login):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
@@ -77,24 +162,8 @@ class Register(Login):
     role: Literal[Role.CUSTOMER, Role.RESTAURANT, Role.RIDER]
     password: str = Field(min_length=8, max_length=256, repr=False)
     phone: str = Field(pattern=r"^\+?[0-9]{7,15}$")
-    age: int | None = Field(None, ge=1, le=120, strict=True)
-    address: Address | None = None
-    vehicle: Name | None = None
-    max_load_g: int | None = Field(None, gt=0, le=1000000, strict=True)
-    owner_name: Name | None = None
-    description: (
-        Annotated[
-            StoredText, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
-        ]
-        | None
-    ) = None
-    cuisine: Name | None = None
-    opens_at: str | None = Field(None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
-    closes_at: str | None = Field(None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     home_lat: Latitude | None = None
     home_lng: Longitude | None = None
-    lat: Latitude | None = None
-    lng: Longitude | None = None
     avg_prep_minutes: int = Field(default=15, gt=0, le=2**31 - 1, strict=True)
     capacity: Capacity = 2
 
@@ -124,7 +193,15 @@ class Register(Login):
             self.role == Role.RESTAURANT and self.age
         ):
             raise ValueError("Unexpected fields for this role")
-        if any(getattr(self, key) is None for key in fields[self.role]):
+        required = fields[self.role].copy()
+        if self.role != Role.RIDER and not self.model_fields_set & {
+            "lat",
+            "lng",
+            "home_lat",
+            "home_lng",
+        }:
+            required -= {"lat", "lng", "home_lat", "home_lng"}
+        if any(getattr(self, key) is None for key in required):
             raise ValueError("Complete your profile and confirm the location if required")
         if any(self.model_fields_set & keys for role, keys in fields.items() if role != self.role):
             raise ValueError("Unexpected fields for this role")
@@ -137,6 +214,18 @@ class Registered(BaseModel):
 
 
 class PublicUser(Registered):
+    phone: str | None = None
+    age: int | None = None
+    vehicle: str | None = None
+    capacity: int | None = None
+    owner_name: str | None = None
+    description: str | None = None
+    cuisine: str | None = None
+    opens_at: str | None = None
+    closes_at: str | None = None
+    avg_prep_minutes: int | None = None
+    lat: float | None = None
+    lng: float | None = None
     address: str | None = None
     home: Point | None = None
     max_load_g: int | None = None

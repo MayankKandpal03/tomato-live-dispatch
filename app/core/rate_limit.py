@@ -9,7 +9,14 @@ from starlette.datastructures import State
 from app.core.errors import AppError
 from app.core.logging import logger
 
-CAPACITY = {"orders": 600, "location": 120, "support": 10, "login": 10}
+CAPACITY = {
+    "orders": 600,
+    "location": 120,
+    "support": 10,
+    "login": 10,
+    "register": 60,
+    "geocode": 30,
+}
 TAKE = """
 local cap, now = tonumber(ARGV[1]), tonumber(ARGV[2])
 local values = redis.call('HMGET',KEYS[1],'tokens','time')

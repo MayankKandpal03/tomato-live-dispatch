@@ -257,3 +257,73 @@ async def test_unpaired_rider_route_is_private(client, cohort, ping, ready_order
     assert stops[-1]["distance_m"] > stops[-2]["distance_m"]
     await client.post(f"/api/riders/{rider['id']}/offline", headers=bearer(rider))
     assert (await client.get(path, headers=bearer(rider))).json() == []
+
+
+async def test_profile_permissions_and_reservation_limits(client, market, ping, pay, state):
+    kitchen, customer, dishes, _ = market
+    rider = await account(client, "rider")
+    path = "/api/auth/me"
+    for bad in ({"role": "admin"}, {"vehicle": "Bike"}, {"phone": None}, {"lng": 22}, {}):
+        assert (await client.patch(path, json=bad, headers=bearer(customer))).status_code == 422
+    update = {
+        "phone": "+91 (98765) 43210",
+        "vehicle_type": "scooter",
+        "vehicle_number": "AB-123",
+        "max_load_kg": 2,
+    }
+    info = (await client.patch(path, json=update, headers=bearer(rider))).json()
+    assert info["max_load_g"] == 2000 and info["phone"] == "+919876543210"
+    assert info["vehicle"] == "scooter AB-123" and "password_hash" not in info
+    order = (await buy(client, customer, basket(kitchen, dishes[1]))).json()
+    await pay(order)
+    for status in ("ACCEPTED", "READY"):
+        await client.post(
+            f"/api/orders/{order['id']}/status", headers=bearer(kitchen), json={"status": status}
+        )
+    await ping(rider, 12.51)
+    await dispatch(state.db, state.redis, state.clock, state.settings, UUID(order["id"]), 0)
+    denied = await client.patch(path, headers=bearer(rider), json={"max_load_g": 599})
+    assert denied.status_code == 409
+    assert (await client.get(path, headers=bearer(rider))).json()["max_load_g"] == 2000
+    await client.post(f"/api/riders/{rider['id']}/offline", headers=bearer(rider))
+
+
+async def test_geocode_opt_in_cache_and_pin(client, state, monkeypatch):
+    from pydantic import AnyHttpUrl
+
+    from app.core import geocode
+    from app.modules.auth.schemas import Register
+
+    path = "/api/auth/geocode"
+    assert (await client.get(path, params={"q": "Delhi"})).status_code == 503
+    assert (await client.get(path, params={"lat": 0})).status_code == 422
+    state.settings.geocoder_url = AnyHttpUrl(f"https://example.com/{uuid4()}")
+    calls = []
+
+    async def fetch(settings, route, params):
+        calls.append((route, params))
+        return [geocode.Place(label="New Delhi", lat=28.63, lng=77.22)]
+
+    monkeypatch.setattr(geocode, "fetch", fetch)
+    data = Register.model_json_schema()["examples"][0]
+    data.pop("home_lat")
+    data.pop("home_lng")
+    data["address"] = {
+        "line1": "Flat 2",
+        "area": "Janpath",
+        "city": "New Delhi",
+        "state": "Delhi",
+        "pincode": "110001",
+    }
+    data["email"] = f"{uuid4()}@example.com"
+    assert (await client.post("/api/auth/register", json=data)).status_code == 201
+    login = await client.post("/api/auth/login", json=data)
+    headers = bearer({"token": login.json()["access_token"]})
+    me = (await client.get("/api/auth/me", headers=headers)).json()
+    assert me["home"] == {"lat": 28.63, "lng": 77.22}
+    assert (await client.get(path, params={"q": me["address"]})).json()[0]["lat"] == 28.63
+    change = {"lat": 12.51, "lng": 77.2, "address": "34 Market Road"}
+    saved = await client.patch("/api/auth/me", headers=headers, json=change)
+    assert saved.json()["home"]["lat"] == 12.51 and len(calls) == 1
+    assert (await client.get(path, params=me["home"])).json()[0]["label"] == "New Delhi"
+    assert [route for route, _ in calls] == ["/search", "/reverse"]

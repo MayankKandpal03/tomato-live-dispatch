@@ -67,6 +67,8 @@ class Settings(BaseSettings):
     llm_model: str | None = None
     support_llm_timeout_seconds: PositiveFinite = 8
 
+    geocoder_url: AnyHttpUrl | None = None
+    geocoder_countries: str = Field(default="in", pattern=r"^([a-z]{2}(,[a-z]{2})*)?$")
     rate_limit_enabled: bool = True
     surge_enabled: bool = False
     surge_window_seconds: float = Field(default=1.0, gt=0, le=2)
@@ -143,7 +145,13 @@ class Settings(BaseSettings):
 
     # FIXED: Apply empty-value handling after source precedence and only to optional fields.
     @field_validator(
-        "admin_email", "admin_password", "llm_provider", "llm_model", "llm_api_key", mode="before"
+        "geocoder_url",
+        "admin_email",
+        "admin_password",
+        "llm_provider",
+        "llm_model",
+        "llm_api_key",
+        mode="before",
     )
     @classmethod
     def parse_optional_value(cls, value: object) -> object:

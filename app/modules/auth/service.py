@@ -2,18 +2,20 @@
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import State
 
-from app.core import security
+from app.core import geocode, security
 from app.core.config import Settings
 from app.core.db import Database
 from app.core.errors import AppError
 from app.modules.auth import repository
-from app.modules.auth.models import Rider, Role, User
+from app.modules.auth.models import Restaurant, Rider, Role, User
 from app.modules.auth.schemas import (
     Actor,
     DeliveryAddress,
     Login,
     Point,
+    ProfileUpdate,
     PublicUser,
     Register,
     Registered,
@@ -21,7 +23,15 @@ from app.modules.auth.schemas import (
 )
 
 
-async def register(db: Database, data: Register) -> Registered:
+async def register(state: State, data: Register) -> Registered:
+    db: Database = state.db
+    # ADDED: Finish optional external lookup before holding any database locks.
+    if data.address and data.lat is None and data.home_lat is None:
+        place = await geocode.locate(state, data.address)
+        if data.role == Role.CUSTOMER:
+            data.home_lat, data.home_lng = place.lat, place.lng
+        else:
+            data.lat, data.lng = place.lat, place.lng
     encoded = await security.hash_password(data.password)
     user = await db.transaction(lambda session: repository.insert_user(session, data, encoded))
     return Registered(id=user.id, role=user.role)
@@ -55,21 +65,65 @@ async def login(db: Database, settings: Settings, data: Login) -> Token:
     )
 
 
-async def profile(db: Database, actor: Actor) -> PublicUser:
-    user = await db.transaction(lambda session: repository.get_user(session, actor.id))
-    if not user or user.role != actor.role:
-        raise security.unauthenticated()
-    result = PublicUser(
-        id=user.id, role=user.role, name=user.name, email=user.email, address=user.address
-    )
-    if user.home_lat is not None and user.home_lng is not None:
-        result.home = Point(lat=user.home_lat, lng=user.home_lng)
-    if actor.role == Role.RIDER:
-        rider = await db.transaction(lambda s: s.get(Rider, actor.id))
-        if rider:
-            result.max_load_g, result.load_g = rider.max_load_g, rider.load_g
-            result.active_orders, result.reserved_slots = rider.active_orders, rider.reserved_slots
-    return result
+async def profile(db: Database, actor: Actor, data: ProfileUpdate | None = None) -> PublicUser:
+    changes = data.model_dump(exclude_unset=True) if data else {}
+
+    async def work(session: AsyncSession) -> PublicUser:
+        user = await repository.get_user(session, actor.id, lock=bool(data))
+        if not user or user.role != actor.role:
+            raise security.unauthenticated()
+        row: Rider | Restaurant | None = None
+        if actor.role == Role.RIDER:
+            row = await session.get_one(Rider, actor.id, with_for_update=bool(data))
+            if (
+                changes.get("capacity", row.capacity) < row.active_orders + row.reserved_slots
+                or changes.get("max_load_g", row.max_load_g) < row.load_g
+            ):
+                raise AppError("CAPACITY_EXCEEDED", 409, "Finish or release deliveries first")
+        elif actor.role == Role.RESTAURANT:
+            row = await session.get_one(Restaurant, actor.id, with_for_update=bool(data))
+        for field, value in changes.items():
+            if field in ("lat", "lng") and actor.role == Role.CUSTOMER:
+                setattr(user, "home_" + field, value)
+            elif field in ("name", "phone", "address", "age", "vehicle"):
+                setattr(user, field, value)
+                if field == "name" and isinstance(row, Restaurant):
+                    row.name = value
+            elif row is not None:
+                setattr(row, field, value)
+        if data:
+            await session.flush()
+        result = PublicUser.model_validate({**vars(row or user), **vars(user)})
+        if user.home_lat is not None and user.home_lng is not None:
+            result.home = Point(lat=user.home_lat, lng=user.home_lng)
+            result.lat, result.lng = user.home_lat, user.home_lng
+        return result
+
+    return await db.transaction(work)
+
+
+async def update_profile(state: State, actor: Actor, data: ProfileUpdate) -> PublicUser:
+    allowed = {
+        Role.CUSTOMER: {"age", "address", "lat", "lng"},
+        Role.RESTAURANT: {
+            "address",
+            "lat",
+            "lng",
+            "owner_name",
+            "description",
+            "cuisine",
+            "opens_at",
+            "closes_at",
+            "avg_prep_minutes",
+        },
+        Role.RIDER: {"age", "vehicle", "max_load_g", "capacity"},
+    }
+    if data.model_fields_set - {"name", "phone"} - allowed.get(actor.role, set()):
+        raise AppError("VALIDATION_ERROR", 422, "Field unavailable for this role")
+    if data.address and data.lat is None:
+        place = await geocode.locate(state, data.address)
+        data.lat, data.lng = place.lat, place.lng
+    return await profile(state.db, actor, data)
 
 
 async def lock_customer(db: AsyncSession, user_id: UUID) -> User:
@@ -98,11 +152,3 @@ async def create_eval_profiles(
         role: await repository.create_profiles(db, role, count, *near, capacity)
         for role, count in zip(roles, counts, strict=True)
     }
-
-
-# ADDED: Resolve saved coordinates only when the caller omitted the drop.
-async def home(db: AsyncSession, uid: UUID) -> Point | None:
-    user = await repository.get_user(db, uid)
-    if user and user.home_lat is not None and user.home_lng is not None:
-        return Point(lat=user.home_lat, lng=user.home_lng)
-    return None
