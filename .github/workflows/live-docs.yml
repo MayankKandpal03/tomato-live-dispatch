@@ -1,0 +1,25 @@
+name: Public API docs
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/live-docs.yml]
+
+permissions: {}
+
+jobs:
+  incognito:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Open the public Swagger page in Chrome Incognito
+        env:
+          ORIGIN: https://tomato-live-dispatch-production-e770ebb0.up.railway.app
+        run: |
+          curl -fsS --max-time 20 "$ORIGIN/ready" | jq -e '.status == "ok"'
+          curl -fsS --max-time 20 "$ORIGIN/openapi.json" | jq -e '
+            .info.title == "Tomato Live" and .paths["/api/eval/actors"].post != null'
+          google-chrome --headless --incognito --user-data-dir="$(mktemp -d)" \
+            --virtual-time-budget=15000 --dump-dom "$ORIGIN/docs" > "$RUNNER_TEMP/docs.html"
+          grep -q 'opblock-summary-method' "$RUNNER_TEMP/docs.html"
+          grep -q 'Tomato Live' "$RUNNER_TEMP/docs.html"
