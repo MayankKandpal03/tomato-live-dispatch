@@ -126,8 +126,6 @@ class ProfileFields(RequestBody):
     closes_at: str | None = Field(None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     lat: Latitude | None = None
     lng: Longitude | None = None
-    avg_prep_minutes: int | None = Field(default=None, gt=0, le=2**31 - 1, strict=True)
-    capacity: Capacity | None = None
 
     @field_validator("phone", mode="before", check_fields=False)
     @classmethod
@@ -160,6 +158,8 @@ class ProfileFields(RequestBody):
 
 class ProfileUpdate(ProfileFields):
     model_config = ConfigDict(extra="forbid")
+    avg_prep_minutes: int | None = Field(default=None, gt=0, le=2**31 - 1, strict=True)
+    capacity: Capacity | None = None
     name: Name | None = None
     phone: str | None = Field(None, pattern=r"^\+?[0-9]{7,15}$")
 
